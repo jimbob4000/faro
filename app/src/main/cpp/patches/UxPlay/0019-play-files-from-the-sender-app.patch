@@ -1,0 +1,72 @@
+--- a/lib/airplay_location.h
++++ b/lib/airplay_location.h
+@@ -15,6 +15,13 @@
+            !strncmp(location, "https://", strlen("https://"));
+ }
+ 
++/* true for an app's own scheme that is not a playlist (e.g. Reddit's "vdr://"): only the app can load
++   it, so the sender is asked for the whole file */
++static inline bool airplay_location_is_sender_file(const char *location) {
++    return strstr(location, "://") && !airplay_location_is_direct(location) &&
++           strncmp(location, "file:", strlen("file:")) && !strstr(location, ".m3u8");
++}
++
+ /* compares only the path of url (the part before any "?query") with path */
+ static inline bool airplay_url_path_equals(const char *url, const char *path) {
+     size_t url_path_len = strcspn(url, "?");
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -702,6 +702,21 @@
+             logger_log(raop->logger, LOGGER_DEBUG, "begin FCUP Response data:\n%s\nend FCUP Response data", playlist);
+         }
+ 
++        const char *location = get_playback_location(airplay_video);
++        if (location && airplay_location_is_sender_file(location)) {
++            /* this is the video itself */
++            logger_log(raop->logger, LOGGER_INFO, "received a video file of %d bytes", fcup_response_datalen);
++            if (fcup_response_datalen > 0) {
++                raop->callbacks.on_video_file(raop->callbacks.cls, playlist, fcup_response_datalen,
++                                              get_start_position_seconds(airplay_video));
++            }
++            free(playlist);
++            plist_mem_free(fcup_response_url);
++            plist_mem_free(type);
++            plist_free(req_root_node);
++            return;
++        }
++
+         char *ptr = strstr(fcup_response_url, "/master.m3u8");
+         if (ptr) {
+             /* this is a master playlist */
+@@ -911,7 +926,9 @@
+ 
+     id = get_playlist_by_uuid(raop, playback_uuid);
+ 
+-    if (id >= 0 && !get_playback_location(raop->airplay_video[id])) {
++    /* a video file is not stored either: it is requested again */
++    if (id >= 0 && (!get_playback_location(raop->airplay_video[id]) ||
++                    airplay_location_is_sender_file(get_playback_location(raop->airplay_video[id])))) {
+         raop_destroy_airplay_video(raop, id);
+         id = -1;
+     }
+@@ -1029,6 +1046,9 @@
+                                       get_playback_location(airplay_video),
+                                       start_position_seconds);
+         raop->callbacks.on_video_wait_ready(raop->callbacks.cls);
++    } else if (airplay_location_is_sender_file(playback_location)) {
++        set_playback_location(airplay_video, playback_location, strlen(playback_location));
++        fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
+     } else {
+         /* the location is what the owner is casting: never logged */
+         logger_log(raop->logger, LOGGER_ERR, "Content-Location has unsupported form");
+--- a/lib/raop.h
++++ b/lib/raop.h
+@@ -112,6 +112,8 @@
+     void  (*on_video_media_selection) (void *cls, const char *group_type, const char *option_type,
+                                        const char *language_code, const char *name);
+     void  (*on_video_wait_ready) (void *cls);
++    /* a whole video file, for a /play whose location only the sending app can load */
++    void  (*on_video_file) (void *cls, const void *data, int len, float start_position);
+     void  (*on_video_scrub) (void *cls, const float position);
+     void  (*on_video_rate) (void *cls, const float rate);
+     void  (*on_video_stop) (void *cls);

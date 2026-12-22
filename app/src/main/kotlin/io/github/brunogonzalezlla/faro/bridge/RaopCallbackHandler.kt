@@ -1,5 +1,7 @@
 package io.github.brunogonzalezlla.faro.bridge
 
+import java.nio.ByteBuffer
+
 interface RaopCallbackHandler {
     fun onVideoData(data: ByteArray, ntpTimeNs: Long, isH265: Boolean)
     fun onAudioFormat(ct: Int, spf: Int, usingScreen: Boolean)
@@ -24,6 +26,8 @@ interface RaopCallbackHandler {
     fun onMirrorRunning(running: Boolean)
     // video (hls), distinct from mirroring and raop audio
     fun onVideoPlay(location: String, startPositionSeconds: Float)
+    // a whole video the sending app handed over; data is only valid during the call
+    fun onVideoFile(data: ByteBuffer, startPositionSeconds: Float)
     // bundle id of the sending app, delivered right before its onVideoPlay
     fun onVideoSenderApp(bundleId: String)
     // one /setProperty?selectedMediaArray entry, raw (see renderer.senderSelectionOf); nulls when absent

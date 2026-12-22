@@ -70,6 +70,7 @@ void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject ca
     ctx->on_mirror_running = (*env)->GetMethodID(env, cls, "onMirrorRunning", "(Z)V");
     ctx->on_video_play = (*env)->GetMethodID(env, cls, "onVideoPlay", "(Ljava/lang/String;F)V");
     ctx->on_video_sender_app = (*env)->GetMethodID(env, cls, "onVideoSenderApp", "(Ljava/lang/String;)V");
+    ctx->on_video_file = (*env)->GetMethodID(env, cls, "onVideoFile", "(Ljava/nio/ByteBuffer;F)V");
     ctx->on_video_media_selection = (*env)->GetMethodID(env, cls, "onVideoMediaSelection",
         "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
     ctx->on_video_scrub = (*env)->GetMethodID(env, cls, "onVideoScrub", "(F)V");
@@ -360,6 +361,19 @@ static void _video_play(void *cls, const char *location, const float start_posit
     (*env)->DeleteLocalRef(env, jloc);
 }
 
+/* data is only valid during the call */
+static void _video_file(void *cls, const void *data, int len, float start_position) {
+    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
+    LOGI("video_file of %d bytes @ %.2fs", len, start_position);
+    android_callbacks_update_playback_info(ctx, start_position, 0.0, 0.0f, 0);
+    JNIEnv *env = _get_env(ctx);
+    if (!env) return;
+    jobject buf = (*env)->NewDirectByteBuffer(env, (void *)data, len);
+    if (!buf) return;
+    (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_video_file, buf, (jfloat)start_position);
+    (*env)->DeleteLocalRef(env, buf);
+}
+
 /* the sending app's bundle id arrives just before its /play is handled */
 static void _video_sender_app(void *cls, const char *bundle_id) {
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
@@ -493,6 +507,7 @@ void android_callbacks_fill(raop_callbacks_t *cbs, android_callback_ctx_t *ctx) 
     cbs->on_video_sender_app = _video_sender_app;
     cbs->on_video_media_selection = _video_media_selection;
     cbs->on_video_wait_ready = _video_wait_ready;
+    cbs->on_video_file = _video_file;
     cbs->on_video_scrub = _video_scrub;
     cbs->on_video_rate = _video_rate;
     cbs->on_video_stop = _video_stop;

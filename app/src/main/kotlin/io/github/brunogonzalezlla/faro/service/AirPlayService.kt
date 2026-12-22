@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -63,7 +64,11 @@ import io.github.brunogonzalezlla.faro.renderer.applySenderSelection
 import io.github.brunogonzalezlla.faro.renderer.chooseOnTv
 import io.github.brunogonzalezlla.faro.renderer.refreshTracks
 import io.github.brunogonzalezlla.faro.renderer.senderSelectionOf
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.NetworkInterface
+import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -151,6 +156,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             log("Sender asleep after pause; resuming on TV")
         }
     }
+
+    // the video the sending app handed over; main thread only
+    private var _senderVideoFile: File? = null
+    private val _senderVideoDir by lazy { File(cacheDir, "sender-video") }
 
     // main thread only
     private val _videoGate = BackgroundVideoGate()
@@ -259,6 +268,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     override fun onCreate() {
         super.onCreate()
+        _senderVideoDir.deleteRecursively()
         createNotificationChannel()
         dacpController = DacpController(this)
         dacpPlayer = DacpPlayer(
@@ -640,6 +650,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         // a later sender without clientBundleID must not inherit this app's name
         _videoSenderApp.value = ""
         airPlayVideoPlayer.stop()
+        _deleteSenderVideo()
         if (!_audioOnly.value) mediaSession?.isActive = false
         log(message)
     }
@@ -701,7 +712,29 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _mainHandler.post { _onVideoPlay(location, startPositionSeconds) }
     }
 
+    override fun onVideoFile(data: ByteBuffer, startPositionSeconds: Float) {
+        val file = File(_senderVideoDir, "${SystemClock.elapsedRealtimeNanos()}")
+        try {
+            _senderVideoDir.mkdirs()
+            FileOutputStream(file).use { while (data.hasRemaining()) it.channel.write(data) }
+        } catch (e: IOException) {
+            file.delete()
+            Log.w(TAG, "could not store the sender's video", e)
+            return
+        }
+        _mainHandler.post {
+            _onVideoPlay(Uri.fromFile(file).toString(), startPositionSeconds)
+            _senderVideoFile = file
+        }
+    }
+
+    private fun _deleteSenderVideo() {
+        _senderVideoFile?.delete()
+        _senderVideoFile = null
+    }
+
     private fun _onVideoPlay(location: String, startPositionSeconds: Float) {
+        _deleteSenderVideo()
         _mainHandler.removeCallbacks(_releaseHeldVideo)
         val show = _videoGate.onPlay()
         _mainHandler.removeCallbacks(_senderSleepCheck)
