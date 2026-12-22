@@ -1,0 +1,44 @@
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -300,13 +300,15 @@
+             raop_conn_t *raop_conn = (raop_conn_t *) httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_RAOP, 1);
+             if (raop_conn) {
+                 raop_rtp_mirror_t *raop_rtp_mirror = raop_conn->raop_rtp_mirror;
++                /* music without mirroring keeps running: the sender ends it itself if the video replaces it */
++                bool music_only = !raop_rtp_mirror || !raop_rtp_mirror_is_running(raop_rtp_mirror);
+                 if (raop_rtp_mirror) {
+                     logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP mirror"
+                                " service on RAOP connection %p", raop_conn);
+                     raop_rtp_mirror_stop(raop_rtp_mirror);
+                 }
+ 
+-                raop_rtp_t *raop_rtp = raop_conn->raop_rtp;
++                raop_rtp_t *raop_rtp = music_only ? NULL : raop_conn->raop_rtp;
+                 if (raop_rtp) {
+                     logger_log(raop->logger, LOGGER_DEBUG, "New AirPlay connection: stopping RAOP audio"
+                                " service on RAOP connection %p", raop_conn);
+--- a/lib/raop_rtp_mirror.c
++++ b/lib/raop_rtp_mirror.c
+@@ -933,6 +933,13 @@
+     MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+ }
+ 
++int raop_rtp_mirror_is_running(raop_rtp_mirror_t *raop_rtp_mirror) {
++    MUTEX_LOCK(raop_rtp_mirror->run_mutex);
++    int running = raop_rtp_mirror->running;
++    MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
++    return running;
++}
++
+ void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror) {
+     assert(raop_rtp_mirror);
+ 
+--- a/lib/raop_rtp_mirror.h
++++ b/lib/raop_rtp_mirror.h
+@@ -30,5 +30,6 @@
+ void raop_rtp_mirror_init_aes(raop_rtp_mirror_t *raop_rtp_mirror, uint64_t *streamConnectionID);
+ void raop_rtp_mirror_start(raop_rtp_mirror_t *raop_rtp_mirror, unsigned short *mirror_data_lport, uint8_t show_client_FPS_data);
+ void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror);
++int raop_rtp_mirror_is_running(raop_rtp_mirror_t *raop_rtp_mirror);
+ void raop_rtp_mirror_destroy(raop_rtp_mirror_t *raop_rtp_mirror);
+ #endif //RAOP_RTP_MIRROR_H

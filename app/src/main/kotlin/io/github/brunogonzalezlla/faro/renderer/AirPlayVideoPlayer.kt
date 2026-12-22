@@ -44,6 +44,7 @@ class AirPlayVideoPlayer(private val context: Context) {
     private var player: ExoPlayer? = null
     private var pendingSurface: Surface? = null
     private var clientGain = 1f
+    private var hidden = false
     private var currentLocation: String? = null
     private var decoderAttempt = DecoderAttempt.HARDWARE
 
@@ -125,7 +126,7 @@ class AirPlayVideoPlayer(private val context: Context) {
         val p = builder.setMediaSourceFactory(_mediaSourceFactory()).build().also {
             it.addListener(_listener)
             pendingSurface?.let { s -> it.setVideoSurface(s) }
-            it.volume = clientGain
+            it.volume = _volume()
             // subtitles stay off until the track model picks one (see selectTrack)
             it.trackSelectionParameters = it.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -244,8 +245,16 @@ class AirPlayVideoPlayer(private val context: Context) {
     // linear, unity unless sender volume isn't synced to receiver
     fun setClientGain(gain: Float) = mainHandler.post {
         clientGain = gain
-        player?.volume = gain
+        player?.volume = _volume()
     }
+
+    /** A hidden video plays without sound; not drawing it is up to the screen. */
+    fun setHidden(hide: Boolean) = mainHandler.post {
+        hidden = hide
+        player?.volume = _volume()
+    }
+
+    private fun _volume() = if (hidden) 0f else clientGain
 
     fun seekBy(deltaMs: Long) = mainHandler.post {
         val p = player ?: return@post
