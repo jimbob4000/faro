@@ -361,11 +361,13 @@ static void _video_play(void *cls, const char *location, const float start_posit
     (*env)->DeleteLocalRef(env, jloc);
 }
 
-/* data is only valid during the call */
+/* data is only valid during the call; NULL: the file was only requested, so the sender's polls
+   must no longer see the previous video as finished */
 static void _video_file(void *cls, const void *data, int len, float start_position) {
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
     LOGI("video_file of %d bytes @ %.2fs", len, start_position);
     android_callbacks_update_playback_info(ctx, start_position, 0.0, 0.0f, 0);
+    if (!data) return;
     JNIEnv *env = _get_env(ctx);
     if (!env) return;
     jobject buf = (*env)->NewDirectByteBuffer(env, (void *)data, len);

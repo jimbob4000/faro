@@ -1,0 +1,135 @@
+--- a/lib/fcup_request.h
++++ b/lib/fcup_request.h
+@@ -67,6 +67,19 @@
+     return plist_xml; //needs to be freed after use
+ }
+ 
++/* a sender can have several video sessions open at once, each with its own reverse connection */
++static int
++fcup_get_socket(raop_t *raop, const char *client_session_id) {
++    void *ptr = NULL;
++    for (int i = 1; (ptr = httpd_get_connection_by_type(raop->httpd, CONNECTION_TYPE_PTTH, i)); i++) {
++        const char *session_id = ((raop_conn_t *) ptr)->client_session_id;
++        if (session_id && client_session_id && !strcmp(session_id, client_session_id)) {
++            return httpd_get_connection_socket(raop->httpd, ptr);
++        }
++    }
++    return httpd_get_connection_socket_by_type(raop->httpd, CONNECTION_TYPE_PTTH, 1);
++}
++
+ int fcup_request(void *conn_opaque, const char *media_url, const char *client_session_id, int request_id) {
+ 
+     raop_conn_t *conn = (raop_conn_t *) conn_opaque;
+@@ -74,7 +87,7 @@
+     int datalen = 0;
+     int requestlen = 0;
+ 
+-    int socket_fd = httpd_get_connection_socket_by_type(raop->httpd, CONNECTION_TYPE_PTTH, 1);
++    int socket_fd = fcup_get_socket(raop, client_session_id);
+     
+     logger_log(raop->logger, LOGGER_DEBUG, "fcup_request send socket = %d", socket_fd);
+     
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -30,6 +30,17 @@
+     return (void *) raop->airplay_video[raop->current_video];
+ }
+ 
++/* true for a request from a video session whose video was replaced by another session's */
++static bool
++video_session_is_superseded(raop_t *raop, http_request_t *request) {
++    const char *session_id = http_request_get_header(request, "X-Apple-Session-ID");
++    if (!session_id || raop->current_video < 0 || !raop->airplay_video[raop->current_video]) {
++        return false;
++    }
++    const char *current = get_apple_session_id(raop->airplay_video[raop->current_video]);
++    return current && strcmp(session_id, current);
++}
++
+ static int
+ get_playlist_by_uuid(raop_t *raop, const char *uuid) {
+     for (int i = 0 ;i < MAX_AIRPLAY_VIDEO; i++) {
+@@ -122,7 +133,9 @@
+         }
+     }
+     logger_log(raop->logger, LOGGER_DEBUG, "**********************SCRUB %f ***********************",scrub_position);
+-    raop->callbacks.on_video_scrub(raop->callbacks.cls, scrub_position);
++    if (!video_session_is_superseded(raop, request)) {
++        raop->callbacks.on_video_scrub(raop->callbacks.cls, scrub_position);
++    }
+ }
+ 
+ static void
+@@ -143,7 +156,9 @@
+             logger_log(raop->logger, LOGGER_DEBUG, "http_handler_rate: got rate = %.6f", rate_value);
+         }
+     }
+-    raop->callbacks.on_video_rate(raop->callbacks.cls, rate_value);
++    if (!video_session_is_superseded(raop, request)) {
++        raop->callbacks.on_video_rate(raop->callbacks.cls, rate_value);
++    }
+ }
+ 
+ static void
+@@ -152,6 +167,9 @@
+ 
+     raop_t *raop = conn->raop;
+     logger_log(raop->logger, LOGGER_INFO, "client HTTP request POST stop");
++    if (video_session_is_superseded(raop, request)) {
++        return;
++    }
+ 
+     raop->video_play_conn = NULL;
+     raop->callbacks.on_video_stop(raop->callbacks.cls);
+@@ -440,7 +458,9 @@
+         logger_log(raop->logger, LOGGER_DEBUG, "playback_info not available (finishing)");
+         //httpd_remove_known_connections(raop->httpd);
+         http_response_set_disconnect(response,1);
+-        raop->callbacks.video_reset(raop->callbacks.cls, RESET_TYPE_HLS_SHUTDOWN);
++        if (!video_session_is_superseded(raop, request)) {
++            raop->callbacks.video_reset(raop->callbacks.cls, RESET_TYPE_HLS_SHUTDOWN);
++        }
+         return;
+     } else if (playback_info.position == -1.0) {
+         logger_log(raop->logger, LOGGER_DEBUG, "playback_info not available");
+@@ -491,16 +511,10 @@
+                connection, upgrade, purpose);
+ 
+     httpd_set_connection_type(raop->httpd, (void *) conn, CONNECTION_TYPE_PTTH);
+-    int type_PTTH = httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_PTTH);
+-
+-    if (type_PTTH == 1) {
+-        logger_log(raop->logger, LOGGER_DEBUG, "will use socket %d for %s connections", socket_fd, purpose);
+-        http_response_init(response, "HTTP/1.1", 101, "Switching Protocols");
+-        http_response_add_header(response, "Connection", "Upgrade");
+-        http_response_add_header(response, "Upgrade", "PTTH/1.0");
+-    } else {
+-        logger_log(raop->logger, LOGGER_ERR, "multiple TPPH connections (%d) are forbidden", type_PTTH );
+-    }    
++    logger_log(raop->logger, LOGGER_DEBUG, "will use socket %d for %s connections", socket_fd, purpose);
++    http_response_init(response, "HTTP/1.1", 101, "Switching Protocols");
++    http_response_add_header(response, "Connection", "Upgrade");
++    http_response_add_header(response, "Upgrade", "PTTH/1.0");
+ }
+ 
+ /* the POST /action request from Client to Server on the AirPlay http channel follows a POST /event "FCUP Request"
+@@ -1048,6 +1062,7 @@
+         raop->callbacks.on_video_wait_ready(raop->callbacks.cls);
+     } else if (airplay_location_is_sender_file(playback_location)) {
+         set_playback_location(airplay_video, playback_location, strlen(playback_location));
++        raop->callbacks.on_video_file(raop->callbacks.cls, NULL, 0, start_position_seconds);
+         fcup_request((void *) conn, playback_location, apple_session_id, get_next_FCUP_RequestID(airplay_video));
+     } else {
+         /* the location is what the owner is casting: never logged */
+--- a/lib/raop.h
++++ b/lib/raop.h
+@@ -112,7 +112,8 @@
+     void  (*on_video_media_selection) (void *cls, const char *group_type, const char *option_type,
+                                        const char *language_code, const char *name);
+     void  (*on_video_wait_ready) (void *cls);
+-    /* a whole video file, for a /play whose location only the sending app can load */
++    /* a whole video file, for a /play whose location only the sending app can load;
++       called with NULL first, when the file is requested */
+     void  (*on_video_file) (void *cls, const void *data, int len, float start_position);
+     void  (*on_video_scrub) (void *cls, const float position);
+     void  (*on_video_rate) (void *cls, const float rate);
