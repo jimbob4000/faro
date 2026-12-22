@@ -27,6 +27,7 @@ typedef struct {
     jmethodID on_metadata;
     jmethodID on_coverart;
     jmethodID on_progress;
+    jmethodID on_audio_playing;
     jmethodID on_dacp_id;
     jmethodID on_mirror_running;
     jmethodID on_video_play;
@@ -51,6 +52,11 @@ typedef struct {
     pthread_cond_t play_ready_cond;
     int play_ready;
     AudioEngine *audio_engine;
+    /* is sound coming in? a paused sender connects and reports progress too, but sends none.
+       raop audio thread only, like the times below */
+    int audio_playing;
+    int64_t audio_flushed_ms;
+    int64_t audio_stopped_ms;  /* when it last stopped playing in this session, 0 = never */
 } android_callback_ctx_t;
 
 void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject callback_obj);

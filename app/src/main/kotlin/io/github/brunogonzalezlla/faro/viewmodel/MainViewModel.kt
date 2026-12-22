@@ -245,7 +245,8 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
                 _videoSubtitle.value = ""
             }
             _musicPositionMs.value = it.currentPositionMs()
-            _musicDurationMs.value = it.durationMs.value
+            // 0 hides the progress line: better none than a wrong one
+            _musicDurationMs.value = if (it.positionKnown.value) it.durationMs.value else 0
             _mirroringActive.value = it.mirroringActive.value
             _trackInfo.value = it.trackInfo.value
         }

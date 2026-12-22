@@ -126,7 +126,17 @@ struct AudioEngine {
             // codec switch is definitely a discontinuity
             mTimeline->reanchorTracker();
         }
+        // ALAC is only used for music, sent well ahead of time; other codecs go with live video
+        const bool music = ct == CT_ALAC;
+        mTimeline->setScheduled(music);
+        if (music && ptsNs != 0) ptsNs += wallToMonoNs();
         if (mDecoder.decoder) mDecoder.decoder->decode(data, len, ptsNs);
+        logPlayout();
+    }
+
+    // decode thread only. mirroring keeps its short tail: a flush there would cost sync
+    void flush() {
+        if (mTimeline && mDecoder.ct == CT_ALAC) mTimeline->flush();
     }
 
 private:
@@ -139,7 +149,20 @@ private:
         }
     }
 
+    // the audio callback can't log: report its events from the decode thread
+    void logPlayout() {
+        const int64_t now = monoNs();
+        if (now < mNextStatsNs) return;
+        mNextStatsNs = now + NS_PER_SEC;
+        const TimelineBuffer::Stats s = mTimeline->stats();
+        if (s.starts != mLogged.starts) mLog->info("Audio start: %d ms ahead of schedule", s.leadMs);
+        if (s.underruns != mLogged.underruns) mLog->info("Audio ran dry (%u total)", s.underruns);
+        if (s.skips != mLogged.skips) mLog->info("Audio skipped %d ms (%u total)", s.skippedMs, s.skips);
+        mLogged = s;
+    }
+
     void initInternals(const AudioConfig &cfg) {
+        mLogged = {};
         mDecLatency.setEnableLogging(cfg.benchmarkLog);
         mTimeline = std::make_shared<TimelineBuffer>(mSampleRate, mChannels,
                                                      cfg.staticCushionMs, cfg.percentilePct);
@@ -176,6 +199,10 @@ private:
     CreatedDecoder mDecoder;
     static constexpr int64_t DECODER_RETRY_NS = 1'000'000'000LL;
     int64_t mRetryAtNs = 0;  // earliest retry of failed decoder
+
+    // decode-thread-only once running
+    TimelineBuffer::Stats mLogged{};
+    int64_t mNextStatsNs = 0;
 
     // wanted config per codec, keyed by ctIndex
     static constexpr int NUM_CT = 3;
@@ -229,6 +256,10 @@ void audio_engine_destroy(AudioEngine *engine) {
     if (!engine) return;
     engine->stop();
     delete engine;
+}
+
+void audio_engine_flush(AudioEngine *engine) {
+    if (engine) engine->flush();
 }
 
 // decode straight from RAOP audio callback, no JNI crossing

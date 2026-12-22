@@ -38,9 +38,12 @@ import io.github.brunogonzalezlla.faro.withAppLanguage
 import io.github.brunogonzalezlla.faro.audio.DacpController
 import io.github.brunogonzalezlla.faro.audio.DacpPlayer
 import io.github.brunogonzalezlla.faro.audio.DmapParser
+import io.github.brunogonzalezlla.faro.audio.MusicProgress
 import io.github.brunogonzalezlla.faro.audio.TrackInfo
 import io.github.brunogonzalezlla.faro.audio.VolumeBroadcast
 import io.github.brunogonzalezlla.faro.audio.VolumeStepper
+import io.github.brunogonzalezlla.faro.audio.musicProgress
+import io.github.brunogonzalezlla.faro.audio.sameTrackLength
 import io.github.brunogonzalezlla.faro.bridge.LogListener
 import io.github.brunogonzalezlla.faro.bridge.NativeBridge
 import io.github.brunogonzalezlla.faro.bridge.RaopCallbackHandler
@@ -160,6 +163,11 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     private val _trackInfo = MutableStateFlow(TrackInfo())
     val trackInfo = _trackInfo.asStateFlow()
+
+    // a sender that connects paused doesn't tell its real position until it plays
+    private val _positionKnown = MutableStateFlow(false)
+    val positionKnown = _positionKnown.asStateFlow()
+    @Volatile private var _lastProgress: MusicProgress? = null
 
     private val _positionMs = MutableStateFlow(0L)
     val positionMs = _positionMs.asStateFlow()
@@ -562,6 +570,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _coverArtBytes = null
         _trackInfo.value = TrackInfo()
         _positionMs.value = 0
+        _positionKnown.value = false
         _durationMs.value = 0
         _serverState.value = ServerState.STOPPED
         _connectionCount.value = 0
@@ -728,7 +737,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     override fun onAudioFormat(ct: Int, spf: Int, usingScreen: Boolean) {
         audioRenderer.start()
         audioRenderer.setFormat(ct, spf)
-        if (!usingScreen) _setPlaying(true)
+        // a paused sender can connect too: playing starts with the sound (onAudioPlaying)
+        if (!usingScreen) _setPlaying(false)
         if (!usingScreen && !_audioOnly.value) {
             // pure music streaming (not screen mirroring audio)
             _setAudioOnly(true)
@@ -830,6 +840,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     override fun onConnectionInit() {
         val firstConnection = _connectionCount.value == 0
         if (firstConnection) _volumeStepper.retry()
+        // another sender may be taking over: its position is not the current one
+        _positionKnown.value = false
+        _lastProgress = null
         _connectionCount.value++
         log("Sender connected (${_connectionCount.value})")
         if (firstConnection && shouldLaunchOnConnect()) launchMainActivity()
@@ -851,6 +864,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _coverArtBytes = null
             _trackInfo.value = TrackInfo()
             _positionMs.value = 0
+            _positionKnown.value = false
             _durationMs.value = 0
             dacpController?.reset()
             _clientVol = null
@@ -879,6 +893,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     override fun onMetadata(data: ByteArray) {
         val map = DmapParser.parse(data)
         val info = TrackInfo.fromDmap(map, _trackInfo.value.coverArt)
+        // another track picked while paused: its position comes with the sound
+        if (!_playing.value && info.title != _trackInfo.value.title) _positionKnown.value = false
         _trackInfo.value = info
         if (info.durationMs > 0) _durationMs.value = info.durationMs
         _updateMediaMetadata()
@@ -893,17 +909,26 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _refreshDacpPlayer()
     }
 
-    override fun onProgress(start: Long, curr: Long, end: Long) {
-        val rate = 44100.0
-        val posMs = ((curr - start) / rate * 1000).toLong().coerceAtLeast(0)
-        val durMs = ((end - start) / rate * 1000).toLong().coerceAtLeast(0)
+    override fun onAudioPlaying(playing: Boolean) {
+        if (_audioOnly.value) _setPlaying(playing)
+    }
+
+    override fun onProgress(start: Long, curr: Long, end: Long, playing: Boolean, reliable: Boolean) {
         // pause/resume transitions emit degenerate progress; keep the last good value
-        if (durMs <= 0) return
-        _positionMs.value = posMs
-        _durationMs.value = durMs
-        _progressBaseMs = posMs
-        _progressBaseTime = SystemClock.elapsedRealtime()
-        _playing.value = true
+        val progress = musicProgress(start, curr, end, _lastProgress) ?: return
+        if (!reliable) {
+            if (!sameTrackLength(_durationMs.value, progress.durationMs)) _positionKnown.value = false
+            _durationMs.value = progress.durationMs
+            return
+        }
+        _lastProgress = progress
+        _positionKnown.value = true
+        _positionMs.value = progress.positionMs.coerceAtLeast(0)
+        _durationMs.value = progress.durationMs
+        // may be negative: holds the position at 0 until the track is heard
+        _progressBaseMs = progress.positionMs
+        _progressBaseTime = if (playing) SystemClock.elapsedRealtime() else 0
+        _playing.value = playing
         _updatePlaybackState()
         _refreshDacpPlayer()
     }
@@ -937,6 +962,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _coverArtBytes = null
             _trackInfo.value = TrackInfo()
             _positionMs.value = 0
+            _positionKnown.value = false
             _durationMs.value = 0
             _updateMediaNotification()
             log("Mirror mode")
@@ -976,6 +1002,11 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _updatePlaybackState()
     }
 
+    private fun _untilTrackStartMs(): Long {
+        if (_progressBaseTime == 0L || !_playing.value) return 0
+        return (_progressBaseTime - _progressBaseMs - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+    }
+
     private fun _updatePlaybackState() {
         // the sender's silent raop audio session must not overwrite video session state
         if (_videoPlaybackActive.value) return
@@ -990,7 +1021,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                     PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
                     PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
             )
-            .setState(pbState, _positionMs.value, speed, SystemClock.elapsedRealtime())
+            // a track that is not heard yet starts counting from 0 at a later time
+            .setState(pbState, _positionMs.value, speed, SystemClock.elapsedRealtime() + _untilTrackStartMs())
             .build()
         mediaSession?.setPlaybackState(state)
         _updateMediaNotification()

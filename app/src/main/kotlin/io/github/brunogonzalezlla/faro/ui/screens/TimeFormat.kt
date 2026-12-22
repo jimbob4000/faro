@@ -12,3 +12,6 @@ fun formatPlaybackTime(ms: Long): String {
 /** Time left, Apple-style with a leading minus: "-3:20". */
 fun formatRemaining(positionMs: Long, durationMs: Long): String =
     "-" + formatPlaybackTime(durationMs - positionMs)
+
+/** The iPhone's music player rounds its times; doing the same shows equal times on both. */
+fun Long.toNearestSecond(): Long = (coerceAtLeast(0) + 500) / 1000 * 1000

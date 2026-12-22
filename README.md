@@ -142,7 +142,7 @@ takes a while. Before compiling, Gradle applies Faro's patches in
 |---|---|
 | `./gradlew testDebugUnitTest` | Kotlin unit tests |
 | `./gradlew lintDebug` | Android lint |
-| `scripts/native-test.sh` | host tests for the UxPlay patches |
+| `scripts/native-test.sh` | host tests for the UxPlay patches and audio buffer |
 | `./gradlew assembleDebug -PfaroAbis=armeabi-v7a` | faster build for a single ABI |
 | `TV=<tv-ip>:5555 scripts/tv-smoke.sh` | installs on a TV, launches it and checks it advertises itself |
 | `scripts/gradle.sh …` | runs Gradle with a toolchain under `~/Android` instead of a system one |

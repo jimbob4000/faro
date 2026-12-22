@@ -12,4 +12,11 @@ static inline int64_t monoNs() {
     return (int64_t)ts.tv_sec * NS_PER_SEC + ts.tv_nsec;
 }
 
+// add to a wall clock time (UxPlay's ntp_time_local) to get a monoNs() time
+static inline int64_t wallToMonoNs() {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return monoNs() - ((int64_t)ts.tv_sec * NS_PER_SEC + ts.tv_nsec);
+}
+
 #endif  // AUDIO_TIME_H

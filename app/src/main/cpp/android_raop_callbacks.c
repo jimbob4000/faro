@@ -37,6 +37,9 @@ void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject ca
     ctx->require_pin = 0;
     ctx->registered_count = 0;
     ctx->audio_engine = NULL;
+    ctx->audio_playing = 0;
+    ctx->audio_flushed_ms = 0;
+    ctx->audio_stopped_ms = 0;
     memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));
 
     pthread_mutex_init(&ctx->playback_info_lock, NULL);
@@ -61,7 +64,8 @@ void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject ca
     ctx->on_display_pin = (*env)->GetMethodID(env, cls, "onDisplayPin", "(Ljava/lang/String;)V");
     ctx->on_metadata = (*env)->GetMethodID(env, cls, "onMetadata", "([B)V");
     ctx->on_coverart = (*env)->GetMethodID(env, cls, "onCoverArt", "([B)V");
-    ctx->on_progress = (*env)->GetMethodID(env, cls, "onProgress", "(JJJ)V");
+    ctx->on_progress = (*env)->GetMethodID(env, cls, "onProgress", "(JJJZZ)V");
+    ctx->on_audio_playing = (*env)->GetMethodID(env, cls, "onAudioPlaying", "(Z)V");
     ctx->on_dacp_id = (*env)->GetMethodID(env, cls, "onDacpId", "(Ljava/lang/String;Ljava/lang/String;)V");
     ctx->on_mirror_running = (*env)->GetMethodID(env, cls, "onMirrorRunning", "(Z)V");
     ctx->on_video_play = (*env)->GetMethodID(env, cls, "onVideoPlay", "(Ljava/lang/String;F)V");
@@ -105,9 +109,44 @@ void android_callbacks_update_playback_info(android_callback_ctx_t *ctx, double 
 
 /* --- RAOP callback implementations --- */
 
+static int64_t _mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void _audio_set_progress(void *cls, uint32_t *start, uint32_t *curr, uint32_t *end) {
+    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
+    JNIEnv *env = _get_env(ctx);
+    if (!env || !start || !curr || !end) return;
+    /* a paused iPhone reports its position plus the time it has been paused, so without sound
+       the position only holds right after playing stopped (pause, seek) */
+    const int reliable = ctx->audio_playing
+        || (ctx->audio_stopped_ms != 0 && _mono_ms() - ctx->audio_stopped_ms < 1000);
+    LOGI("progress: %d ms into track%s", (int)((int64_t)(int32_t)(*curr - *start) * 1000 / 44100),
+         ctx->audio_playing ? "" : reliable ? " (no sound yet)" : " (paused, unreliable)");
+    (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_progress, (jlong)*start, (jlong)*curr,
+                           (jlong)*end, (jboolean)(ctx->audio_playing != 0), (jboolean)(reliable != 0));
+}
+
+static void _set_audio_playing(android_callback_ctx_t *ctx, int playing) {
+    if (ctx->audio_playing == playing) return;
+    ctx->audio_playing = playing;
+    LOGI("audio playing: %d", playing);
+    JNIEnv *env = _get_env(ctx);
+    if (env) (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_audio_playing, (jboolean)(playing != 0));
+}
+
 static void _audio_process(void *cls, raop_ntp_t *ntp, audio_decode_struct *data) {
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
     if (!ctx->audio_engine || !data->data || data->data_len <= 0) return;
+    if (!ctx->audio_playing) {
+        /* a packet or two from before a pause can still arrive after its flush: don't play them,
+           and only take sound that keeps coming for playing again */
+        const int64_t since_flush = _mono_ms() - ctx->audio_flushed_ms;
+        if (since_flush < 50 && ctx->audio_stopped_ms == ctx->audio_flushed_ms) return;
+        if (since_flush > 250) _set_audio_playing(ctx, 1);
+    }
     audio_engine_decode(ctx->audio_engine, data->data, data->data_len,
                         (int)data->ct, (int64_t)data->ntp_time_local);
 }
@@ -171,6 +210,9 @@ static void _audio_get_format(void *cls, unsigned char *ct, unsigned short *spf,
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
     JNIEnv *env = _get_env(ctx);
     if (!env) return;
+    /* new audio session; its receive thread has not started yet */
+    ctx->audio_playing = 0;
+    ctx->audio_stopped_ms = 0;
     (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_audio_format,
                            (jint)*ct, (jint)*spf, (jboolean)*usingScreen);
 }
@@ -221,7 +263,14 @@ static void _video_reset(void *cls, reset_type_t t) {
         raop_remove_hls_connections(ctx->raop);
     }
 }
-static void _audio_flush(void *cls) { LOGI("audio_flush"); }
+static void _audio_flush(void *cls) {
+    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
+    LOGI("audio_flush");
+    audio_engine_flush(ctx->audio_engine);
+    ctx->audio_flushed_ms = _mono_ms();
+    if (ctx->audio_playing) ctx->audio_stopped_ms = ctx->audio_flushed_ms;
+    _set_audio_playing(ctx, 0);
+}
 
 static void _audio_stop_coverart_rendering(void *cls) {
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
@@ -266,14 +315,6 @@ static void _audio_remote_control_id(void *cls, const char *dacp_id, const char 
     (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_dacp_id, jdacp, jremote);
     (*env)->DeleteLocalRef(env, jdacp);
     (*env)->DeleteLocalRef(env, jremote);
-}
-
-static void _audio_set_progress(void *cls, uint32_t *start, uint32_t *curr, uint32_t *end) {
-    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
-    JNIEnv *env = _get_env(ctx);
-    if (!env || !start || !curr || !end) return;
-    (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_progress,
-                           (jlong)*start, (jlong)*curr, (jlong)*end);
 }
 
 static void _mirror_video_running(void *cls, bool running) {

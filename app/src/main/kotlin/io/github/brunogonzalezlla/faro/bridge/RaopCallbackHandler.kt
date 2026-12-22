@@ -15,7 +15,11 @@ interface RaopCallbackHandler {
     fun onDisplayPin(pin: String)
     fun onMetadata(data: ByteArray)
     fun onCoverArt(data: ByteArray)
-    fun onProgress(start: Long, curr: Long, end: Long)
+    // sound started or stopped coming in; after onAudioFormat it is stopped
+    fun onAudioPlaying(playing: Boolean)
+    // rtp times. a paused sender reports too (playing = false), but its position is mostly
+    // wrong: then reliable = false
+    fun onProgress(start: Long, curr: Long, end: Long, playing: Boolean, reliable: Boolean)
     fun onDacpId(dacpId: String, activeRemote: String)
     fun onMirrorRunning(running: Boolean)
     // video (hls), distinct from mirroring and raop audio

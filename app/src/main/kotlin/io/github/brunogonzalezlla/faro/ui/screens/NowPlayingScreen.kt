@@ -118,8 +118,8 @@ fun NowPlayingScreen(viewModel: MainViewModel) {
                     ProgressLine(fraction = positionMs.toFloat() / durationMs)
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(formatPlaybackTime(positionMs), style = FaroType.caption, color = Color.White.copy(alpha = 0.6f))
-                        Text(formatRemaining(positionMs, durationMs), style = FaroType.caption, color = Color.White.copy(alpha = 0.6f))
+                        Text(formatPlaybackTime(positionMs.toNearestSecond()), style = FaroType.caption, color = Color.White.copy(alpha = 0.6f))
+                        Text(formatPlaybackTime((durationMs - positionMs).toNearestSecond()).let { "-$it" }, style = FaroType.caption, color = Color.White.copy(alpha = 0.6f))
                     }
                 }
             }

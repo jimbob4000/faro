@@ -52,6 +52,10 @@ public:
         return n;
     }
 
+    // running totals of samples written / read, never wrap
+    size_t writePos() const { return mWrite.load(std::memory_order_acquire); }
+    size_t readPos() const { return mRead.load(std::memory_order_acquire); }
+
     // consumer: discard up to n oldest samples
     void skip(size_t n) {
         const size_t r = mRead.load(std::memory_order_relaxed);
@@ -129,6 +133,8 @@ public:
     // jitter calculations; producer-thread only (same as observe())
     void reanchor() { mHaveBase = false; }
 
+    int64_t outputBufferNs() const { return mOutputBufferNs.load(std::memory_order_relaxed); }
+
     // latest tuned cushion in samples; any thread
     size_t target() const { return mTuned.load(std::memory_order_relaxed); }
 
@@ -170,6 +176,11 @@ private:
  * Timeline-synchronized playout buffer: absorbs jitter, clock drift and clock resyncs,
  * syncs audio to its presentation-time tag.
  *
+ * Two playout modes:
+ * - low delay (mirroring): play as soon as the jitter cushion fills, trim any backlog
+ * - scheduled (music): the sender delivers audio well before it is due, so hold each
+ *   sample until its presentation time. backlog is then intended, not latency to trim
+ *
  * One concurrent reader + one concurrent writer OK; multiple readers or writers NOT safe.
  * samples = frames * channels
  */
@@ -187,9 +198,38 @@ public:
 
     void noteOutputBufferFrames(int frames) { mTracker.noteOutputBufferFrames(frames); }
 
+    // producer: pick playout mode; in scheduled mode pts must be on the monoNs() clock
+    void setScheduled(bool on) {
+        if (mScheduled.load(std::memory_order_relaxed) == on) return;
+        mNeedSegment = true;
+        mScheduled.store(on, std::memory_order_release);
+    }
+
+    // producer: sender flushed (pause, seek): drop everything written so far
+    void flush() {
+        mFlushTo.store(mRing.writePos(), std::memory_order_release);
+        mNeedSegment = true;
+    }
+
+    // playout events for logging; any thread
+    struct Stats {
+        uint32_t starts, underruns, skips;
+        int32_t leadMs;     // at last start: how early the sound arrived (< 0: late)
+        int32_t skippedMs;  // size of last skip
+    };
+    Stats stats() const {
+        return {mStarts.load(std::memory_order_relaxed), mUnderruns.load(std::memory_order_relaxed),
+                mSkips.load(std::memory_order_relaxed), mLeadMs.load(std::memory_order_relaxed),
+                mSkippedMs.load(std::memory_order_relaxed)};
+    }
+
     // producer: push samples
     void write(const int16_t *pcm, size_t samples, int64_t ptsNs) {
         if (samples == 0) return;
+        if (mScheduled.load(std::memory_order_relaxed)) {
+            writeScheduled(pcm, samples, ptsNs);
+            return;
+        }
         // pts 0 = sender clock not NTP synced yet
         if (ptsNs == 0) {
             mRing.write(pcm, samples);
@@ -228,6 +268,11 @@ public:
 
     // consumer: pop frames*channels samples into out, silence-padded on underrun
     void read(int16_t *out, int32_t frames) {
+        applyFlush();
+        if (mScheduled.load(std::memory_order_acquire)) {
+            readScheduled(out, frames);
+            return;
+        }
         const size_t need = (size_t)frames * mChannels;
         const size_t tuned = mTracker.target();
         const int64_t now = monoNs();
@@ -246,6 +291,7 @@ public:
         if (mAboveCapSinceNs != 0 && now - mAboveCapSinceNs >= TRIM_SUSTAIN_NS
                 && now - mLastTrimBlockNs >= TRIM_THROTTLE_NS) {
             mRing.skip(avail - tuned);
+            noteSkip(avail - tuned);
             mLastTrimBlockNs = now;
             mAboveCapSinceNs = 0;
         }
@@ -278,6 +324,7 @@ public:
             mPriming = true;
             mLastTrimBlockNs = now;  // hold off trims while rebuilding
             mUnderran.store(true, std::memory_order_relaxed);  // producer re-anchors
+            mUnderruns.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -297,6 +344,148 @@ public:
     }
 
 private:
+    // run of continuous audio: sample `start` (ring position) is due at ptsNs, 0 = unknown
+    struct Segment { size_t start; int64_t ptsNs; };
+
+    int64_t samplesToNs(size_t samples) const {
+        return (int64_t)(samples / mChannels) * NS_PER_SEC / mSampleRate;
+    }
+    size_t nsToSamples(int64_t ns) const {
+        return (size_t)(ns * mSampleRate / NS_PER_SEC) * mChannels;
+    }
+
+    void noteSkip(size_t samples) {
+        mSkippedMs.store((int32_t)(samplesToNs(samples) / 1'000'000), std::memory_order_relaxed);
+        mSkips.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // producer. published before its samples: whoever sees the samples sees the segment
+    void pushSegment(int64_t ptsNs) {
+        const uint32_t w = mSegWrite.load(std::memory_order_relaxed);
+        if (w - mSegRead.load(std::memory_order_acquire) >= MAX_SEGMENTS) return;  // retry on next write
+        mSegments[w % MAX_SEGMENTS] = {mRing.writePos(), ptsNs};
+        mSegWrite.store(w + 1, std::memory_order_release);
+        mNeedSegment = false;
+    }
+
+    void writeScheduled(const int16_t *pcm, size_t samples, int64_t ptsNs) {
+        const int64_t durNs = samplesToNs(samples);
+        if (mUnderran.exchange(false, std::memory_order_relaxed)) mNeedSegment = true;
+        if (ptsNs != 0) {
+            const int64_t gapNs = ptsNs - mExpectedPtsNs;
+            const bool jump = gapNs > MAX_GAP_NS || gapNs < -MAX_GAP_NS;
+            if (jump) {
+                mTracker.reanchor();
+                mNeedSegment = true;
+            }
+            mTracker.observe(ptsNs, monoNs(), durNs);
+            if (!mNeedSegment) {
+                if (gapNs > SCHED_SLACK_NS) writeSilenceFrames((size_t)(gapNs * mSampleRate / NS_PER_SEC));
+                else if (gapNs < -SCHED_SLACK_NS) return;  // overlap: already have this audio
+            }
+            mExpectedPtsNs = ptsNs + durNs;
+        }
+        if (mNeedSegment) pushSegment(ptsNs);
+        // overflow breaks the position -> time mapping: start over with a new segment
+        if (mRing.write(pcm, samples) < samples) mNeedSegment = true;
+    }
+
+    // consumer
+    void applyFlush() {
+        const size_t to = mFlushTo.load(std::memory_order_acquire);
+        const size_t r = mRing.readPos();
+        if (to <= r) return;
+        mRing.skip(to - r);
+        mPriming = true;
+        mPrimeSilenceFrames = 0;
+        mHeldSinceNs = 0;
+    }
+
+    void readScheduled(int16_t *out, int32_t frames) {
+        const size_t need = (size_t)frames * mChannels;
+        // music doesn't need low latency: never run on less than a safe cushion
+        const size_t tuned = std::max(mTracker.target(), nsToSamples(SCHED_MIN_CUSHION_NS));
+        const int64_t now = monoNs();
+        size_t done = 0;
+
+        while (done < need) {
+            const size_t r = mRing.readPos();
+            size_t avail = mRing.available();
+            // enter the segment at the read position, stop at the next one
+            uint32_t s = mSegRead.load(std::memory_order_relaxed);
+            const uint32_t sEnd = mSegWrite.load(std::memory_order_acquire);
+            while (s != sEnd && mSegments[s % MAX_SEGMENTS].start <= r) {
+                mSegment = mSegments[s % MAX_SEGMENTS];
+                mPriming = true;
+                mHeldSinceNs = 0;
+                mSegRead.store(++s, std::memory_order_release);
+            }
+            const bool segmentEnds = s != sEnd && mSegments[s % MAX_SEGMENTS].start - r <= avail;
+            if (segmentEnds) avail = mSegments[s % MAX_SEGMENTS].start - r;
+
+            if (avail == 0) {
+                if (!mPriming) {
+                    mPriming = true;
+                    mUnderran.store(true, std::memory_order_relaxed);
+                    mUnderruns.fetch_add(1, std::memory_order_relaxed);
+                }
+                break;
+            }
+
+            // when the next output sample is heard vs when it is due
+            const int64_t heardNs = now + samplesToNs(done) + mTracker.outputBufferNs();
+            const bool synced = mSegment.ptsNs != 0;
+            const int64_t leadNs = synced ? mSegment.ptsNs + samplesToNs(r - mSegment.start) - heardNs : 0;
+
+            if (mPriming) {
+                if (mHeldSinceNs == 0) {
+                    mHeldSinceNs = now;
+                    mLeadMs.store((int32_t)(leadNs / 1'000'000), std::memory_order_relaxed);
+                }
+                if (leadNs > 0 && leadNs <= MAX_LEAD_NS) {
+                    const size_t wait = nsToSamples(leadNs);
+                    if (wait >= need - done) break;
+                    memset(out + done, 0, wait * sizeof(int16_t));
+                    done += wait;
+                } else {
+                    // late, or no usable schedule. a stalled link delivers its backlog in a
+                    // burst: give it a moment, then drop what is overdue and rejoin the schedule.
+                    // never drop down to less than the cushion, a sender that is always late
+                    // must still be heard
+                    const size_t late = leadNs < 0 ? nsToSamples(-leadNs) : 0;
+                    const int64_t heldNs = now - mHeldSinceNs;
+                    if (late > 0 && avail >= late + tuned) {
+                        mRing.skip(late);
+                        noteSkip(late);
+                        avail -= late;
+                    } else if (!segmentEnds && (avail < tuned || (late > 0 && heldNs < LATE_HOLD_NS))
+                               && heldNs < LATE_HOLD_NS + 2 * samplesToNs(tuned)) {
+                        break;
+                    }
+                }
+                mPriming = false;
+                mHeldSinceNs = 0;
+                mLateSinceNs = 0;
+                mStarts.fetch_add(1, std::memory_order_relaxed);
+            } else if (synced && -leadNs > std::max(LATE_TRIM_NS, 2 * samplesToNs(tuned))
+                       && avail >= tuned + nsToSamples(MIN_TRIM_NS)) {
+                // running far behind schedule with audio to spare
+                if (mLateSinceNs == 0) mLateSinceNs = now;
+                if (now - mLateSinceNs >= TRIM_SUSTAIN_NS) {
+                    const size_t n = std::min(avail - tuned, nsToSamples(-leadNs));
+                    mRing.skip(n);
+                    noteSkip(n);
+                    avail -= n;
+                    mLateSinceNs = 0;
+                }
+            } else {
+                mLateSinceNs = 0;
+            }
+
+            done += mRing.read(out + done, std::min(avail, need - done));
+        }
+        if (done < need) memset(out + done, 0, (need - done) * sizeof(int16_t));
+    }
 
     // latency ceiling for cushion: 2x, but never below TRIM_FLOOR_MS so tiny cushion
     // still gets slack before a trim (trim costs a glitch)
@@ -322,6 +511,14 @@ private:
     static constexpr int TRIM_SUSTAIN_MS = 2000;         // backlog must exceed cap this long before trim
     static constexpr int64_t TRIM_SUSTAIN_NS = (int64_t)TRIM_SUSTAIN_MS * 1'000'000LL;
 
+    static constexpr uint32_t MAX_SEGMENTS = 32;
+    static constexpr int64_t SCHED_SLACK_NS = 40'000'000LL;  // sender clock estimate wobbles
+    static constexpr int64_t MAX_LEAD_NS = 4'000'000'000LL;  // further ahead = bad clock, ring holds 6s
+    static constexpr int64_t LATE_HOLD_NS = 200'000'000LL;   // wait for backlog after a stall
+    static constexpr int64_t LATE_TRIM_NS = 500'000'000LL;   // tolerated lateness while playing
+    static constexpr int64_t MIN_TRIM_NS = 300'000'000LL;    // don't glitch for less; must exceed LATE_HOLD_NS
+    static constexpr int64_t SCHED_MIN_CUSHION_NS = 100'000'000LL;
+
     const int mSampleRate;
     const int mChannels;
     DelayTracker mTracker;               // owns cushion policy; read live each read()
@@ -333,6 +530,19 @@ private:
     std::atomic<bool> mUnderran{false};  // consumer->producer: underrun happened
 
     int64_t mExpectedPtsNs = 0;          // presentation time expected at write head
+
+    std::atomic<bool> mScheduled{false};
+    std::atomic<size_t> mFlushTo{0};     // producer->consumer: discard up to this ring position
+    bool mNeedSegment = true;            // producer-only: next write starts a segment
+    Segment mSegments[MAX_SEGMENTS] = {};
+    std::atomic<uint32_t> mSegWrite{0};
+    std::atomic<uint32_t> mSegRead{0};
+    Segment mSegment{0, 0};              // consumer-only: segment being played
+    int64_t mHeldSinceNs = 0;            // consumer-only: when priming first had data (0 = not yet)
+    int64_t mLateSinceNs = 0;            // consumer-only: when playout fell far behind (0 = on time)
+
+    std::atomic<uint32_t> mStarts{0}, mUnderruns{0}, mSkips{0};
+    std::atomic<int32_t> mLeadMs{0}, mSkippedMs{0};
 };
 
 #endif  // TIMELINE_BUFFER_H

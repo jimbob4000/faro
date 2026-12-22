@@ -43,6 +43,9 @@ void audio_engine_pause(AudioEngine *engine);
 /* stop + destroy engine; no concurrent or later audio_engine_decode calls allowed */
 void audio_engine_destroy(AudioEngine *engine);
 
+/* sender flushed (pause, seek): drop music not played yet; same thread as audio_engine_decode */
+void audio_engine_flush(AudioEngine *engine);
+
 /* decode + play one encoded airplay packet; not concurrent with audio_engine_destroy */
 void audio_engine_decode(AudioEngine *engine, const uint8_t *data, int len, int ct, int64_t pts_ns);
 
