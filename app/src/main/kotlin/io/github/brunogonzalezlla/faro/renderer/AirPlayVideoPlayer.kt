@@ -126,10 +126,11 @@ class AirPlayVideoPlayer(private val context: Context) {
         val p = builder.setMediaSourceFactory(_mediaSourceFactory()).build().also {
             it.addListener(_listener)
             pendingSurface?.let { s -> it.setVideoSurface(s) }
-            it.volume = _volume()
+            it.volume = clientGain
             // subtitles stay off until the track model picks one (see selectTrack)
             it.trackSelectionParameters = it.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, hidden)
                 .build()
             if (attempt.capped) {
                 // picks a smaller HLS variant; a single-rendition stream still plays as is
@@ -176,7 +177,7 @@ class AirPlayVideoPlayer(private val context: Context) {
             else return@post
         } else {
             val (group, index) = target
-            builder.setTrackTypeDisabled(type, false)
+            builder.setTrackTypeDisabled(type, kind == TrackKind.AUDIO && hidden)
                 .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
         }
         val params = builder.build()
@@ -245,16 +246,20 @@ class AirPlayVideoPlayer(private val context: Context) {
     // linear, unity unless sender volume isn't synced to receiver
     fun setClientGain(gain: Float) = mainHandler.post {
         clientGain = gain
-        player?.volume = _volume()
+        player?.volume = gain
     }
 
-    /** A hidden video plays without sound; not drawing it is up to the screen. */
+    /**
+     * A hidden video plays without opening a sound output: some TVs run out of them.
+     * Not drawing it is up to the screen.
+     */
     fun setHidden(hide: Boolean) = mainHandler.post {
         hidden = hide
-        player?.volume = _volume()
+        val p = player ?: return@post
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, hide)
+            .build()
     }
-
-    private fun _volume() = if (hidden) 0f else clientGain
 
     fun seekBy(deltaMs: Long) = mainHandler.post {
         val p = player ?: return@post
