@@ -49,11 +49,21 @@ class NsdServiceManager(private val ctx: Context) {
         registrations += listener
     }
 
-    fun release() {
+    /** Announces [services] in place of what was announced before. */
+    fun replace(services: List<MdnsService>) {
+        _unregisterAll()
+        register(services)
+    }
+
+    private fun _unregisterAll() {
         registrations.forEach {
             try { nsdManager.unregisterService(it) } catch (_: Exception) {}
         }
         registrations.clear()
+    }
+
+    fun release() {
+        _unregisterAll()
         multicastLock?.release()
         multicastLock = null
     }

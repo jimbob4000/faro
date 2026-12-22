@@ -311,6 +311,21 @@ Java_io_github_brunogonzalezlla_faro_bridge_NativeBridge_nativeSetHlsEnabled(
     }
 }
 
+/* Changes only what is announced: a video the sender has already begun to send is still accepted.
+   The TXT records are rebuilt for the caller to publish again. */
+extern "C"
+JNIEXPORT void JNICALL
+Java_io_github_brunogonzalezlla_faro_bridge_NativeBridge_nativeOfferVideo(
+        JNIEnv *env, jobject thiz, jlong handle, jint port, jboolean offered) {
+
+    server_ctx_t *ctx = (server_ctx_t *)(intptr_t)handle;
+    if (!ctx || !ctx->dnssd) return;
+    dnssd_set_airplay_features(ctx->dnssd, 0, offered ? 1 : 0);
+    dnssd_set_airplay_features(ctx->dnssd, 4, offered ? 1 : 0);
+    dnssd_register_raop(ctx->dnssd, (unsigned short)port);
+    dnssd_register_airplay(ctx->dnssd, (unsigned short)port);
+}
+
 extern "C"
 JNIEXPORT void JNICALL
 Java_io_github_brunogonzalezlla_faro_bridge_NativeBridge_nativeSetFeature(

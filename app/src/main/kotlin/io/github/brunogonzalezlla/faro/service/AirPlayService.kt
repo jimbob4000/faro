@@ -171,8 +171,42 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         }
     }
 
+    // main thread only
+    private var _serverPort = 0
+    private var _videoOffered = true
+    private val _offerVideoAgain = Runnable { _offerVideo(true) }
+    private val _stopOfferingVideo = Runnable { _offerVideo(false) }
+
+    /**
+     * Over the classic AirPlay an iPhone sends the TV that plays its music every video its apps
+     * play, unless the TV says it takes none. So video is not offered while music is coming in.
+     */
+    private fun _offerVideo(offered: Boolean) {
+        if (offered == _videoOffered || nativeHandle == 0L || !prefs[Prefs.ADVERTISE_VIDEO]) return
+        _videoOffered = offered
+        NativeBridge.nativeOfferVideo(nativeHandle, _serverPort, offered)
+        nsdManager?.replace(_mdnsServices())
+        log(if (offered) "Video offered again" else "Video not offered while music plays")
+    }
+
+    private fun _mdnsServices(): List<MdnsService> {
+        val raopTxt = NativeBridge.nativeGetRaopTxtRecords(nativeHandle) ?: emptyMap()
+        val airplayTxt = NativeBridge.nativeGetAirplayTxtRecords(nativeHandle) ?: emptyMap()
+        val raopName = NativeBridge.nativeGetRaopServiceName(nativeHandle) ?: "AirPlay"
+        val name = NativeBridge.nativeGetServerName(nativeHandle)
+            ?: prefs[Prefs.SERVER_NAME].ifBlank { Prefs.SERVER_NAME.def }
+        return buildList {
+            if (prefs[Prefs.ADVERTISE_AUDIO]) add(MdnsService(raopName, "_raop._tcp", _serverPort, raopTxt))
+            add(MdnsService(name, "_airplay._tcp", _serverPort, airplayTxt))
+        }
+    }
+
     private fun _onMusicPlaying(playing: Boolean) {
         _mainHandler.post {
+            _mainHandler.removeCallbacks(_offerVideoAgain)
+            _mainHandler.removeCallbacks(_stopOfferingVideo)
+            if (playing) _mainHandler.postDelayed(_stopOfferingVideo, STOP_OFFERING_VIDEO_MS)
+            else _mainHandler.postDelayed(_offerVideoAgain, OFFER_VIDEO_AGAIN_MS)
             _videoGate.musicPlaying = playing
             _mainHandler.removeCallbacks(_releaseHeldVideo)
             // a skip to another track stops the sound for a moment too
@@ -492,16 +526,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         }
 
         // register mdns services
-        val raopTxt = NativeBridge.nativeGetRaopTxtRecords(nativeHandle) ?: emptyMap()
-        val airplayTxt = NativeBridge.nativeGetAirplayTxtRecords(nativeHandle) ?: emptyMap()
-        val raopName = NativeBridge.nativeGetRaopServiceName(nativeHandle) ?: "AirPlay"
-        val resolvedName = NativeBridge.nativeGetServerName(nativeHandle) ?: effectiveName
-
-        val services = buildList {
-            if (advertiseAudio) add(MdnsService(raopName, "_raop._tcp", port, raopTxt))
-            add(MdnsService(resolvedName, "_airplay._tcp", port, airplayTxt))
-        }
-        nsdManager?.register(services)
+        _serverPort = port
+        _videoOffered = true
+        nsdManager?.register(_mdnsServices())
 
         _serverState.value = ServerState.RUNNING
         if (ensureServiceStarted) {
@@ -576,6 +603,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     private fun _shutdown() {
+        _mainHandler.removeCallbacks(_offerVideoAgain)
+        _mainHandler.removeCallbacks(_stopOfferingVideo)
         audioRenderer.detachEngine()
         if (nativeHandle != 0L) {
             NativeBridge.nativeStop(nativeHandle)
@@ -1299,6 +1328,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         const val VIDEO_SEEK_STEP_MS = 10_000L
         const val VIDEO_POLL_PENDING_TIMEOUT_MS = 3_000L
         private const val MUSIC_STOPPED_MS = 700L
+        // long enough for a skip to another track, which stops the sound for a moment
+        private const val OFFER_VIDEO_AGAIN_MS = 3_000L
+        // a video's sound can come first, as if it were music; its picture follows within a few seconds
+        private const val STOP_OFFERING_VIDEO_MS = 10_000L
 
         private const val AUDIO_CONFIG_DEBOUNCE_MS = 500L
         private const val SERVER_RESTART_DEBOUNCE_MS = 500L
