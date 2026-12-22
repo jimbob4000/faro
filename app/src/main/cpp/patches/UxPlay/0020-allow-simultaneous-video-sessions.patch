@@ -113,7 +113,20 @@
  }
  
  /* the POST /action request from Client to Server on the AirPlay http channel follows a POST /event "FCUP Request"
-@@ -1048,6 +1062,7 @@
+@@ -529,6 +543,12 @@
+         goto post_action_error;
+     }    
+     const char *apple_session_id = get_apple_session_id(airplay_video);
++    if (video_session_is_superseded(raop, request)) {
++        /* two videos sent at the same time: this one came first and is no longer wanted, but an error
++           would be shown to the sender's user */
++        logger_log(raop->logger, LOGGER_INFO, "POST /action from a superseded video session: ignored");
++        return;
++    }
+     if (strcmp(session_id, apple_session_id)){
+         logger_log(raop->logger, LOGGER_ERR, "X-Apple-Session-ID has changed:\n  was:\"%s\"\n  now:\"%s\"",
+                    apple_session_id, session_id);
+@@ -1048,6 +1068,7 @@
          raop->callbacks.on_video_wait_ready(raop->callbacks.cls);
      } else if (airplay_location_is_sender_file(playback_location)) {
          set_playback_location(airplay_video, playback_location, strlen(playback_location));
