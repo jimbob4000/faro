@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.net.Uri
@@ -80,6 +81,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class VideoPlaybackInfo(
@@ -255,6 +257,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         private set
     private val _mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var _coverArtBytes: ByteArray? = null
+    @Volatile private var _coverArtAt = 0L
     private var mediaSession: MediaSessionCompat? = null
     private var mediaReceiver: BroadcastReceiver? = null
     private var volumeReceiver: BroadcastReceiver? = null
@@ -988,18 +991,33 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     override fun onMetadata(data: ByteArray) {
         val map = DmapParser.parse(data)
-        val info = TrackInfo.fromDmap(map, _trackInfo.value.coverArt)
+        val previous = _trackInfo.value
+        val info = TrackInfo.fromDmap(map, previous.coverArt)
         // another track picked while paused: its position comes with the sound
-        if (!_playing.value && info.title != _trackInfo.value.title) _positionKnown.value = false
+        if (!_playing.value && info.title != previous.title) _positionKnown.value = false
         _trackInfo.value = info
+        if (!info.mayShareCoverWith(previous)) _dropCoverUnlessReplaced(previous.coverArt)
         if (info.durationMs > 0) _durationMs.value = info.durationMs
         _updateMediaMetadata()
         _refreshDacpPlayer()
     }
 
+    // the new cover follows the names: waiting for it avoids a blank flash at every track
+    private fun _dropCoverUnlessReplaced(cover: Bitmap?) {
+        if (cover == null || SystemClock.elapsedRealtime() - _coverArtAt < COVER_AHEAD_MS) return
+        _mainHandler.postDelayed({
+            if (_trackInfo.value.coverArt !== cover) return@postDelayed
+            _coverArtBytes = null
+            _trackInfo.update { if (it.coverArt === cover) it.copy(coverArt = null) else it }
+            _updateMediaMetadata()
+            _refreshDacpPlayer()
+        }, COVER_WAIT_MS)
+    }
+
     override fun onCoverArt(data: ByteArray) {
         val bmp = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return
         _coverArtBytes = data
+        _coverArtAt = SystemClock.elapsedRealtime()
         _trackInfo.value = _trackInfo.value.copy(coverArt = bmp)
         _updateMediaMetadata()
         _refreshDacpPlayer()
@@ -1332,6 +1350,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         private const val OFFER_VIDEO_AGAIN_MS = 3_000L
         // a video's sound can come first, as if it were music; its picture follows within a few seconds
         private const val STOP_OFFERING_VIDEO_MS = 10_000L
+        private const val COVER_WAIT_MS = 3_000L
+        // a cover this recent came just ahead of its track's names
+        private const val COVER_AHEAD_MS = 1_000L
 
         private const val AUDIO_CONFIG_DEBOUNCE_MS = 500L
         private const val SERVER_RESTART_DEBOUNCE_MS = 500L

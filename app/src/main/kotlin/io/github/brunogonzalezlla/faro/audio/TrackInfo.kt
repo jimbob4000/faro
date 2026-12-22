@@ -10,6 +10,15 @@ data class TrackInfo(
     val durationMs: Long = 0,
     val coverArt: Bitmap? = null,
 ) {
+    /**
+     * May the cover shown with [previous] belong to this track too? Senders send a track's cover
+     * apart from its names, and none at all for some tracks (a web page's video, say).
+     */
+    fun mayShareCoverWith(previous: TrackInfo): Boolean = when {
+        title == previous.title && artist == previous.artist && album == previous.album -> true
+        else -> album.isNotEmpty() && album == previous.album && artist == previous.artist
+    }
+
     companion object {
         fun fromDmap(map: Map<String, Any>, existingArt: Bitmap? = null): TrackInfo {
             // DMAP data is often wrapped in mlit container
