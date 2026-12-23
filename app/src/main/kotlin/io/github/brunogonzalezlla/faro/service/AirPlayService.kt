@@ -65,6 +65,7 @@ import io.github.brunogonzalezlla.faro.renderer.applySenderSelection
 import io.github.brunogonzalezlla.faro.renderer.chooseOnTv
 import io.github.brunogonzalezlla.faro.renderer.refreshTracks
 import io.github.brunogonzalezlla.faro.renderer.senderSelectionOf
+import io.github.brunogonzalezlla.faro.ui.screens.senderHasVideoList
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -354,10 +355,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                     if (_videoPlaybackActive.value) airPlayVideoPlayer.scrub(pos / 1000f)
                 }
                 override fun onSkipToNext() {
-                    if (!_videoPlaybackActive.value) dacpController?.nextItem()
+                    if (!_videoPlaybackActive.value || videoHasList()) dacpController?.nextItem()
                 }
                 override fun onSkipToPrevious() {
-                    if (!_videoPlaybackActive.value) dacpController?.prevItem()
+                    if (!_videoPlaybackActive.value || videoHasList()) dacpController?.prevItem()
                 }
             })
         }
@@ -735,6 +736,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         airPlayVideoPlayer.selectTrack(TrackKind.TEXT, state.selectedTextId)
         if (state.selectedTextId == null) _videoSubtitle.value = ""
     }
+
+    /** Whether the sender can be asked for its next or previous video. */
+    fun videoHasList(): Boolean = senderHasVideoList(_videoSenderApp.value) && dacpController?.ready == true
 
     override fun onVideoSenderApp(bundleId: String) {
         _mainHandler.post { _videoSenderApp.value = bundleId }

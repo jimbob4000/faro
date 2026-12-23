@@ -11,4 +11,9 @@ class SenderAppTest {
     @Test fun unknownAppHasNoLabel() = assertNull(senderAppLabel("com.example.someapp"))
     @Test fun missingBundleHasNoLabel() = assertNull(senderAppLabel(null))
     @Test fun blankBundleHasNoLabel() = assertNull(senderAppLabel(""))
+    @Test fun onlyAPlayerHasAVideoList() {
+        assertEquals(true, senderHasVideoList("com.aplayer.private"))
+        assertEquals(false, senderHasVideoList("com.apple.mobileslideshow"))
+        assertEquals(false, senderHasVideoList(""))
+    }
 }

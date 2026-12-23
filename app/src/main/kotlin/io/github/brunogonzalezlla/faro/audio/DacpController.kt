@@ -3,11 +3,13 @@ package io.github.brunogonzalezlla.faro.audio
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.util.Log
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.URL
 import java.util.concurrent.Executors
 
@@ -65,7 +67,7 @@ class DacpController(ctx: Context) {
                     Log.w(TAG, "DACP resolve failed: $code")
                 }
                 override fun onServiceResolved(si: NsdServiceInfo) {
-                    host = si.host.hostAddress ?: return
+                    host = _address(si) ?: return
                     port = si.port
                     Log.i(TAG, "DACP resolved: $host:$port")
                 }
@@ -73,6 +75,13 @@ class DacpController(ctx: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "DACP resolve error", e)
         }
+    }
+
+    // an IPv6 address needs brackets in a URL, and a link-local one may not work in it at all
+    private fun _address(si: NsdServiceInfo): String? {
+        val all = if (Build.VERSION.SDK_INT >= 34) si.hostAddresses else listOfNotNull(si.host)
+        val address = all.firstOrNull { it is Inet4Address } ?: all.firstOrNull() ?: return null
+        return if (address is Inet4Address) address.hostAddress else "[${address.hostAddress}]"
     }
 
     private fun _send(path: String): ListenableFuture<Unit> {

@@ -20,4 +20,6 @@ class PlayerKeysTest {
     @Test fun mediaPausePauses() = assertEquals(PlayerAction.PAUSE, playerAction(KeyEvent.KEYCODE_MEDIA_PAUSE))
     @Test fun unknownKeyReturnsNull() = assertNull(playerAction(KeyEvent.KEYCODE_VOLUME_UP))
     @Test fun seekStepIsTenSeconds() = assertEquals(10_000L, PLAYER_SEEK_STEP_MS)
+    @Test fun mediaNextIsNext() = assertEquals(PlayerAction.NEXT, playerAction(KeyEvent.KEYCODE_MEDIA_NEXT))
+    @Test fun mediaPreviousIsPrevious() = assertEquals(PlayerAction.PREVIOUS, playerAction(KeyEvent.KEYCODE_MEDIA_PREVIOUS))
 }

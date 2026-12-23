@@ -112,4 +112,34 @@ class PlayerFocusTest {
 
     @Test fun vanishedButtonFallsBackToBar() =
         assertEquals(PlayerFocus.Bar to PlayerKeyEffect.Seek(back = true), press(PlayerFocus.Button(AUDIO), PlayerAction.SEEK_BACK, listOf(SUBTITLES)))
+
+    private val list = listOf(PlayerButton.PREVIOUS, PlayerButton.NEXT, SUBTITLES)
+    private val next = PlayerFocus.Button(PlayerButton.NEXT)
+    private val previous = PlayerFocus.Button(PlayerButton.PREVIOUS)
+
+    @Test fun nextIsChosenFirst() {
+        assertEquals(next to PlayerKeyEffect.None, press(PlayerFocus.Bar, PlayerAction.UP, list))
+        assertEquals(next to PlayerKeyEffect.None, press(PlayerFocus.Bar, PlayerAction.DOWN, list))
+        assertEquals(next to PlayerKeyEffect.None, press(PlayerFocus.Center, PlayerAction.DOWN, list))
+    }
+
+    @Test fun leftOfNextIsPrevious() =
+        assertEquals(previous to PlayerKeyEffect.None, press(next, PlayerAction.SEEK_BACK, list))
+
+    @Test fun okSkipsAndKeepsTheButtonSelected() {
+        assertEquals(next to PlayerKeyEffect.Skip(next = true), press(next, PlayerAction.TOGGLE_PLAY, list))
+        assertEquals(previous to PlayerKeyEffect.Skip(next = false), press(previous, PlayerAction.TOGGLE_PLAY, list))
+    }
+
+    @Test fun backOnASkipButtonClosesTheControls() =
+        assertEquals(PlayerKeyEffect.HideOrExit, press(next, PlayerAction.EXIT, list).second)
+
+    @Test fun leftAndRightStillSeekOnTheBar() =
+        assertEquals(PlayerFocus.Bar to PlayerKeyEffect.Seek(back = false), press(PlayerFocus.Bar, PlayerAction.SEEK_FORWARD, list))
+
+    @Test fun mediaKeysSkipOnlyWithAList() {
+        assertEquals(PlayerKeyEffect.Skip(next = true), press(PlayerFocus.Bar, PlayerAction.NEXT, list).second)
+        assertEquals(PlayerKeyEffect.Skip(next = false), press(PlayerFocus.Bar, PlayerAction.PREVIOUS, list).second)
+        assertEquals(PlayerKeyEffect.None, press(PlayerFocus.Bar, PlayerAction.NEXT).second)
+    }
 }

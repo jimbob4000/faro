@@ -103,6 +103,8 @@ fun VideoPlayerScreen(viewModel: MainViewModel) {
     val senderTick by viewModel.videoOverlayTick.collectAsState()
     val tracks by viewModel.videoTracks.collectAsState()
     val subtitle by viewModel.videoSubtitle.collectAsState()
+    val hasList by viewModel.videoHasList.collectAsState()
+    val skipping by viewModel.videoSkipping.collectAsState()
 
     var controlsVisible by remember { mutableStateOf(true) }
     var interaction by remember { mutableIntStateOf(0) }
@@ -110,6 +112,10 @@ fun VideoPlayerScreen(viewModel: MainViewModel) {
     fun showControls() { controlsVisible = true; interaction++ }
 
     val buttons = buildList {
+        if (hasList) {
+            add(PlayerButton.PREVIOUS)
+            add(PlayerButton.NEXT)
+        }
         if (showSubtitlesButton(tracks)) add(PlayerButton.SUBTITLES)
         if (showAudioButton(tracks)) add(PlayerButton.AUDIO)
     }
@@ -124,19 +130,23 @@ fun VideoPlayerScreen(viewModel: MainViewModel) {
         PlayerButton.AUDIO -> tracks.audio.map {
             MenuRow(trackDisplayName(it, ::languageName), when (it.isOriginal) { true -> tagOriginal; false -> tagDubbed; null -> null })
         }
+        PlayerButton.PREVIOUS, PlayerButton.NEXT -> emptyList()
     }
     fun currentRowOf(button: PlayerButton): Int = when (button) {
         PlayerButton.SUBTITLES -> tracks.text.indexOfFirst { it.id == tracks.selectedTextId } + 1
         PlayerButton.AUDIO -> tracks.audio.indexOfFirst { it.id == tracks.selectedAudioId }.coerceAtLeast(0)
+        PlayerButton.PREVIOUS, PlayerButton.NEXT -> 0
     }
     fun pick(button: PlayerButton, row: Int) = when (button) {
         PlayerButton.SUBTITLES -> viewModel.chooseVideoTrack(TrackKind.TEXT, tracks.text.getOrNull(row - 1)?.id)
         PlayerButton.AUDIO -> tracks.audio.getOrNull(row)?.let { viewModel.chooseVideoTrack(TrackKind.AUDIO, it.id) } ?: Unit
+        PlayerButton.PREVIOUS, PlayerButton.NEXT -> Unit
     }
 
     // fade after a few seconds without a key press (a paused video keeps its pause mark)
-    LaunchedEffect(interaction, focus) {
-        if (controlsAutoHide(focus)) {
+    // and stay up while another video loads, ready for a second press
+    LaunchedEffect(interaction, focus, skipping) {
+        if (controlsAutoHide(focus) && !skipping) {
             delay(CONTROLS_HIDE_MS)
             controlsVisible = false
         }
@@ -179,6 +189,7 @@ fun VideoPlayerScreen(viewModel: MainViewModel) {
                     return@onPreviewKeyEvent true
                 }
                 if (!controlsVisible && (action == PlayerAction.UP || action == PlayerAction.DOWN)) {
+                    if (PlayerButton.NEXT in buttons) focus = PlayerFocus.Button(PlayerButton.NEXT)
                     showControls()
                     return@onPreviewKeyEvent true
                 }
@@ -189,6 +200,7 @@ fun VideoPlayerScreen(viewModel: MainViewModel) {
                     PlayerKeyEffect.TogglePlay -> viewModel.toggleVideoPlayPause()
                     is PlayerKeyEffect.SetPlaying -> viewModel.setVideoPlaying(effect.playing)
                     is PlayerKeyEffect.Seek -> viewModel.seekVideoBy(if (effect.back) -PLAYER_SEEK_STEP_MS else PLAYER_SEEK_STEP_MS)
+                    is PlayerKeyEffect.Skip -> viewModel.skipVideo(effect.next)
                     is PlayerKeyEffect.Pick -> pick(effect.button, effect.row)
                     PlayerKeyEffect.HideOrExit, PlayerKeyEffect.None -> Unit
                 }
@@ -211,7 +223,7 @@ fun VideoPlayerScreen(viewModel: MainViewModel) {
         // the pause mark doubles as the centre play/pause button, the top focus stop
         val centerFocused = controlsVisible && focus == PlayerFocus.Center
         AnimatedVisibility(
-            visible = showPausedIndicator(active = active, playing = playing, buffering = buffering) || centerFocused,
+            visible = showPausedIndicator(active = active, playing = playing, buffering = buffering || skipping) || centerFocused,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -221,7 +233,7 @@ fun VideoPlayerScreen(viewModel: MainViewModel) {
             }
         }
 
-        if (buffering || (pending && !active)) {
+        if (buffering || skipping || (pending && !active)) {
             CircularProgressIndicator(
                 modifier = Modifier.size(44.dp),
                 color = Color.White.copy(alpha = 0.85f),
@@ -388,6 +400,18 @@ private fun RoundButton(button: PlayerButton, focused: Boolean) {
         Canvas(Modifier.size(22.dp)) {
             val stroke = Stroke(width = size.width * 0.09f, cap = StrokeCap.Round)
             when (button) {
+                PlayerButton.PREVIOUS, PlayerButton.NEXT -> {
+                    val next = button == PlayerButton.NEXT
+                    fun x(fraction: Float) = size.width * (if (next) fraction else 1f - fraction)
+                    val triangle = Path().apply {
+                        moveTo(x(0.12f), size.height * 0.16f)
+                        lineTo(x(0.76f), size.height * 0.50f)
+                        lineTo(x(0.12f), size.height * 0.84f)
+                        close()
+                    }
+                    drawPath(triangle, glyph)
+                    drawLine(glyph, Offset(x(0.86f), size.height * 0.20f), Offset(x(0.86f), size.height * 0.80f), stroke.width * 1.3f, StrokeCap.Round)
+                }
                 PlayerButton.SUBTITLES -> {
                     drawRoundRect(glyph, topLeft = Offset(size.width * 0.06f, size.height * 0.18f),
                         size = Size(size.width * 0.88f, size.height * 0.64f), cornerRadius = CornerRadius(size.width * 0.14f), style = stroke)
