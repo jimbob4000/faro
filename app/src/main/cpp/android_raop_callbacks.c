@@ -70,6 +70,7 @@ void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject ca
     ctx->on_mirror_running = (*env)->GetMethodID(env, cls, "onMirrorRunning", "(Z)V");
     ctx->on_video_play = (*env)->GetMethodID(env, cls, "onVideoPlay", "(Ljava/lang/String;F)V");
     ctx->on_video_sender_app = (*env)->GetMethodID(env, cls, "onVideoSenderApp", "(Ljava/lang/String;)V");
+    ctx->on_video_title = (*env)->GetMethodID(env, cls, "onVideoTitle", "([B)V");
     ctx->on_video_media_selection = (*env)->GetMethodID(env, cls, "onVideoMediaSelection",
         "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
     ctx->on_video_scrub = (*env)->GetMethodID(env, cls, "onVideoScrub", "(F)V");
@@ -376,6 +377,19 @@ static void _video_sender_app(void *cls, const char *bundle_id) {
     (*env)->DeleteLocalRef(env, jid);
 }
 
+/* as bytes: NewStringUTF can't take every title (an emoji is four bytes of UTF-8) */
+static void _video_title(void *cls, const char *title) {
+    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
+    JNIEnv *env = _get_env(ctx);
+    if (!env || !title) return;
+    jsize len = (jsize)strlen(title);
+    jbyteArray bytes = (*env)->NewByteArray(env, len);
+    if (!bytes) return;
+    (*env)->SetByteArrayRegion(env, bytes, 0, len, (const jbyte *)title);
+    (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_video_title, bytes);
+    (*env)->DeleteLocalRef(env, bytes);
+}
+
 static jstring _jstring_or_null(JNIEnv *env, const char *s) {
     return s ? (*env)->NewStringUTF(env, s) : NULL;
 }
@@ -498,6 +512,7 @@ void android_callbacks_fill(raop_callbacks_t *cbs, android_callback_ctx_t *ctx) 
     cbs->video_set_codec = _video_set_codec;
     cbs->on_video_play = _video_play;
     cbs->on_video_sender_app = _video_sender_app;
+    cbs->on_video_title = _video_title;
     cbs->on_video_media_selection = _video_media_selection;
     cbs->on_video_wait_ready = _video_wait_ready;
     cbs->on_video_scrub = _video_scrub;

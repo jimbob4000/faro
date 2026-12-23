@@ -32,6 +32,7 @@ typedef struct {
     jmethodID on_mirror_running;
     jmethodID on_video_play;
     jmethodID on_video_sender_app;
+    jmethodID on_video_title;
     jmethodID on_video_media_selection;
     jmethodID on_video_scrub;
     jmethodID on_video_rate;

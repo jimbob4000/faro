@@ -137,6 +137,11 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     // container/manifest metadata
     private val _videoTitle = MutableStateFlow("")
     val videoTitle = _videoTitle.asStateFlow()
+    // main thread: the title that came with the next /play, then the one of the video playing
+    private var _nextSentTitle = ""
+    private var _sentTitle = ""
+    private var _streamTitle = ""
+    private var _trackBeforeVideo = ""
 
     // audio/subtitle renditions of the current video and which ones play (see renderer/Tracks.kt)
     private val _videoTracks = MutableStateFlow(TrackState.empty())
@@ -354,7 +359,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         airPlayVideoPlayer.onVideoSize = { width, height, aspect ->
             _videoPlaybackAspect.value = aspect
         }
-        airPlayVideoPlayer.onTitle = { _videoTitle.value = it ?: "" }
+        airPlayVideoPlayer.onTitle = {
+            _streamTitle = it ?: ""
+            _updateVideoTitle()
+        }
         airPlayVideoPlayer.onTracks = { options -> _setTracks(refreshTracks(_videoTracks.value, options)) }
         airPlayVideoPlayer.onSubtitle = { _videoSubtitle.value = it }
         airPlayVideoPlayer.onEnded = { _endVideoPlayback("AirPlay Video stopped (player)") }
@@ -725,6 +733,14 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         if (state.selectedTextId == null) _videoSubtitle.value = ""
     }
 
+    override fun onVideoTitle(title: ByteArray) {
+        _mainHandler.post { _nextSentTitle = String(title, Charsets.UTF_8) }
+    }
+
+    private fun _updateVideoTitle() {
+        _videoTitle.value = videoTitle(_sentTitle, _streamTitle, _trackInfo.value.title, _trackBeforeVideo)
+    }
+
     override fun onVideoSenderApp(bundleId: String) {
         _mainHandler.post {
             if (_videoListApp == "") _videoListApp = bundleId
@@ -745,6 +761,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     private fun _onVideoPlay(location: String, startPositionSeconds: Float) {
         _mainHandler.removeCallbacks(_senderSleepCheck)
+        val sentTitle = _nextSentTitle
+        _nextSentTitle = ""
         if (_senderSleep.onPlay(location) == PlayDecision.REATTACH && _videoPlaybackActive.value) {
             // same video re-sent after the iPhone woke up: keep the TV position, hand control back
             _videoPollSuppressed = false
@@ -757,7 +775,11 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _videoPollSuppressed = false
         _videoPlaybackInfo.value = VideoPlaybackInfo(positionMs = (startPositionSeconds * 1000).toLong())
         _videoPlaybackAspect.value = 16f / 9f
-        _videoTitle.value = ""
+        // from one video straight to the next, the music is still the one from before the first
+        if (!_videoPlaybackActive.value) _trackBeforeVideo = _trackInfo.value.title
+        _sentTitle = sentTitle
+        _streamTitle = ""
+        _updateVideoTitle()
         _videoTracks.value = TrackState.empty()
         _videoSubtitle.value = ""
         _videoPlaybackActive.value = true
@@ -968,6 +990,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         // another track picked while paused: its position comes with the sound
         if (!_playing.value && info.title != previous.title) _positionKnown.value = false
         _trackInfo.value = info
+        _mainHandler.post { _updateVideoTitle() }
         // another app's sound (a video in X, say) can take over the audio session: the sender pauses the
         // track without a teardown and then reports it playing, while the sound is the other app's. The
         // timer waits for the track's next progress report, which comes when the track plays again

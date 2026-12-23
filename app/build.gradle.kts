@@ -56,7 +56,7 @@ android {
         debug {
             // an unofficial build: its own app id, so it installs next to the official Faro
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-fork.1"
+            versionNameSuffix = "-fork.2"
             ndk { abiFilters += allAbis }
         }
         release {

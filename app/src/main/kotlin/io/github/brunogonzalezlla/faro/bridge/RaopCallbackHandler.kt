@@ -26,6 +26,8 @@ interface RaopCallbackHandler {
     fun onVideoPlay(location: String, startPositionSeconds: Float)
     // bundle id of the sending app, delivered right before its onVideoPlay
     fun onVideoSenderApp(bundleId: String)
+    // the title an app added to its /play (UTF-8), delivered right before its onVideoPlay
+    fun onVideoTitle(title: ByteArray)
     // one /setProperty?selectedMediaArray entry, raw (see renderer.senderSelectionOf); nulls when absent
     fun onVideoMediaSelection(groupType: String?, optionType: String?, languageCode: String?, name: String?)
     fun onVideoScrub(positionSeconds: Float)

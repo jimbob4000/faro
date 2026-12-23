@@ -1,0 +1,17 @@
+diff --git a/lib/raop.h b/lib/raop.h
+--- a/lib/raop.h
++++ b/lib/raop.h
+@@ -110,0 +111,2 @@
++    /* "title" in a /play: not part of AirPlay, but an app may add it. UTF-8 */
++    void  (*on_video_title) (void *cls, const char *title);
+diff --git a/lib/http_handlers.h b/lib/http_handlers.h
+--- a/lib/http_handlers.h
++++ b/lib/http_handlers.h
+@@ -841,0 +842,7 @@
++        if (raop->callbacks.on_video_title) {
++            char *title = _plist_dup_string(req_root_node, "title");
++            if (title) {
++                raop->callbacks.on_video_title(raop->callbacks.cls, title);
++                free(title);
++            }
++        }

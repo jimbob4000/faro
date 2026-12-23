@@ -122,6 +122,8 @@ def play():
         "uuid": str(uuid.uuid4()),
         "clientProcName": "VideoListSender",
         "clientBundleID": "test.videolistsender",
+        # not part of AirPlay: Faro shows it over the video
+        "title": videos[index].rsplit("/", 1)[-1],
     }, fmt=plistlib.FMT_BINARY))
 
 
