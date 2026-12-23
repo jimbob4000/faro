@@ -318,6 +318,12 @@ static void _audio_remote_control_id(void *cls, const char *dacp_id, const char 
     (*env)->DeleteLocalRef(env, jremote);
 }
 
+/* Any sender's requests can carry these. Music reports its own (above), so this is only for
+   video senders that add their address to the id (see directDacpAddress) */
+static void _export_dacp(void *cls, const char *active_remote, const char *dacp_id) {
+    if (dacp_id && strchr(dacp_id, '@')) _audio_remote_control_id(cls, dacp_id, active_remote);
+}
+
 static void _mirror_video_running(void *cls, bool running) {
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
     JNIEnv *env = _get_env(ctx);
@@ -499,6 +505,7 @@ void android_callbacks_fill(raop_callbacks_t *cbs, android_callback_ctx_t *ctx) 
     cbs->audio_set_coverart = _audio_set_coverart;
     cbs->audio_stop_coverart_rendering = _audio_stop_coverart_rendering;
     cbs->audio_remote_control_id = _audio_remote_control_id;
+    cbs->export_dacp = _export_dacp;
     cbs->audio_set_progress = _audio_set_progress;
     cbs->audio_get_format = _audio_get_format;
     cbs->video_report_size = _video_report_size;

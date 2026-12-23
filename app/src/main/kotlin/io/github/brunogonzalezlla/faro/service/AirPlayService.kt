@@ -1059,7 +1059,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     override fun onDacpId(dacpId: String, activeRemote: String) {
         dacpController?.update(dacpId, activeRemote)
-        log("DACP: $dacpId")
+        log("DACP: ${dacpId.substringBefore('@')}")
     }
 
     override fun onMirrorRunning(running: Boolean) {

@@ -13,6 +13,14 @@ import java.net.Inet4Address
 import java.net.URL
 import java.util.concurrent.Executors
 
+/** The address some senders (APlayer) add to their DACP id, as "id@1.2.3.4:5678": no lookup is needed then. */
+fun directDacpAddress(dacpId: String): Pair<String, Int>? {
+    val match = Regex("""[0-9A-Fa-f]+@(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})""").matchEntire(dacpId) ?: return null
+    val port = match.groupValues[2].toInt()
+    if (port !in 1..65535 || match.groupValues[1].split('.').any { it.toInt() > 255 }) return null
+    return match.groupValues[1] to port
+}
+
 /**
  * Sends DACP (Digital Audio Control Protocol) commands back to the AirPlay sender.
  * Resolves the sender's control port via mDNS, then sends HTTP GET requests.
@@ -32,7 +40,14 @@ class DacpController(ctx: Context) {
     fun update(dacpId: String, activeRemote: String) {
         this.dacpId = dacpId
         this.activeRemote = activeRemote
-        _resolve()
+        val address = directDacpAddress(dacpId)
+        if (address != null) {
+            host = address.first
+            port = address.second
+            Log.i(TAG, "DACP address given by the sender")
+        } else {
+            _resolve()
+        }
     }
 
     fun play() = _send("/ctrl-int/1/play")
