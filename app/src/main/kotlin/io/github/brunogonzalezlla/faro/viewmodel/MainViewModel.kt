@@ -115,6 +115,12 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     /** "YouTube", "Safari"... for the player's "From ..." line; null for an unknown app. */
     private val _videoSenderLabel = MutableStateFlow<String?>(null)
     val videoSenderLabel: StateFlow<String?> = _videoSenderLabel.asStateFlow()
+    private val _videoHasList = MutableStateFlow(false)
+    val videoHasList: StateFlow<Boolean> = _videoHasList.asStateFlow()
+    // from asking for another video until the sender plays it, or can't
+    private val _videoSkipping = MutableStateFlow(false)
+    val videoSkipping: StateFlow<Boolean> = _videoSkipping.asStateFlow()
+    private var _videoSkipAt = 0L
 
 
     // optimistic for instant icon feedback, re-synced from the delayed snapshot
@@ -181,6 +187,17 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         service?.dacpController?.nextItem()
     }
 
+    fun skipVideo(next: Boolean) {
+        val dacp = service?.dacpController ?: return
+        _videoSkipping.value = true
+        _videoSkipAt = SystemClock.elapsedRealtime()
+        val sent = if (next) dacp.nextItem() else dacp.prevItem()
+        sent.addListener({
+            // refused: there is no such video
+            if (runCatching { sent.get() }.isFailure) _videoSkipping.value = false
+        }, Runnable::run)
+    }
+
     fun previousTrack() {
         service?.dacpController?.prevItem()
     }
@@ -232,7 +249,9 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
                 _videoPlaying.value = true
                 _videoActionAt = 0
                 _videoOverlayTick.value = 0
+                _videoSkipping.value = false
             }
+            if (SystemClock.elapsedRealtime() - _videoSkipAt > VIDEO_SKIP_TIMEOUT_MS) _videoSkipping.value = false
             _videoPlaybackActive.value = videoActive
             _videoSessionPending.value = it.videoSessionPending()
             if (videoActive) {
@@ -245,6 +264,7 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
                 // stream metadata first, dmap second; senders rarely provide either for video
                 _videoTitle.value = it.videoTitle.value.ifEmpty { it.trackInfo.value.title }
                 _videoSenderLabel.value = senderAppLabel(it.videoSenderApp.value)
+                _videoHasList.value = it.videoHasList()
                 _videoTracks.value = it.videoTracks.value
                 _videoSubtitle.value = it.videoSubtitle.value
                 // stale snapshots must not overwrite a just-made optimistic action
@@ -256,6 +276,7 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
                 _videoDurationMs.value = 0
                 _videoBuffering.value = false
                 _videoBufferedMs.value = 0
+                _videoHasList.value = false
                 _videoTracks.value = TrackState.empty()
                 _videoSubtitle.value = ""
             }
@@ -270,5 +291,6 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     private companion object {
         // raise if the play/pause icon flickers back right after a local toggle
         const val VIDEO_ACTION_SYNC_HOLD_MS = 700L
+        const val VIDEO_SKIP_TIMEOUT_MS = 15_000L
     }
 }

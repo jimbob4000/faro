@@ -37,6 +37,7 @@ import io.github.brunogonzalezlla.faro.Prefs
 import io.github.brunogonzalezlla.faro.R
 import io.github.brunogonzalezlla.faro.withAppLanguage
 import io.github.brunogonzalezlla.faro.audio.DacpController
+import io.github.brunogonzalezlla.faro.audio.directDacpAddress
 import io.github.brunogonzalezlla.faro.audio.DacpPlayer
 import io.github.brunogonzalezlla.faro.audio.DmapParser
 import io.github.brunogonzalezlla.faro.audio.MusicProgress
@@ -310,10 +311,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                     if (_videoPlaybackActive.value) airPlayVideoPlayer.scrub(pos / 1000f)
                 }
                 override fun onSkipToNext() {
-                    if (!_videoPlaybackActive.value) dacpController?.nextItem()
+                    if (!_videoPlaybackActive.value || videoHasList()) dacpController?.nextItem()
                 }
                 override fun onSkipToPrevious() {
-                    if (!_videoPlaybackActive.value) dacpController?.prevItem()
+                    if (!_videoPlaybackActive.value || videoHasList()) dacpController?.prevItem()
                 }
             })
         }
@@ -725,8 +726,18 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     override fun onVideoSenderApp(bundleId: String) {
-        _mainHandler.post { _videoSenderApp.value = bundleId }
+        _mainHandler.post {
+            if (_videoListApp == "") _videoListApp = bundleId
+            _videoSenderApp.value = bundleId
+        }
     }
+
+    // main thread: the app that gave its address for next and previous; "" until its video arrives
+    private var _videoListApp: String? = null
+
+    /** Whether this video's app can be asked for its next or previous one. Another app's video can't. */
+    fun videoHasList(): Boolean =
+        remoteReady && _videoSenderApp.value.isNotEmpty() && _videoListApp == _videoSenderApp.value
 
     override fun onVideoPlay(location: String, startPositionSeconds: Float) {
         _mainHandler.post { _onVideoPlay(location, startPositionSeconds) }
@@ -1023,7 +1034,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     override fun onDacpId(dacpId: String, activeRemote: String) {
         dacpController?.update(dacpId, activeRemote)
-        log("DACP: $dacpId")
+        val direct = directDacpAddress(dacpId) != null
+        _mainHandler.post { _videoListApp = if (direct) "" else null }
+        log("DACP: ${dacpId.substringBefore('@')}")
     }
 
     override fun onMirrorRunning(running: Boolean) {

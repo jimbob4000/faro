@@ -42,7 +42,8 @@ with a few advanced options for when a TV needs them. *Faro* is Spanish for ligh
   (adverts that start on their own in a feed, say) stay on the phone instead of taking over the
   TV. Pause the music to send a video; you can turn this off in Settings → Advanced.
 - **Made for the remote**: OK plays and pauses, left and right skip 10 seconds (a track, with
-  music), Back exits (with music, it pauses and goes home).
+  music), Back exits (with music, it pauses and goes home). For apps with a list of videos that
+  support it, down opens the previous and next buttons.
 - **Volume from the iPhone**: its buttons change the TV's volume, or only what you send; you
   choose in Settings → Advanced. On a separate TV box, the TV's own volume stays the upper limit.
 - **Opens on its own** when you send something, even while you are using another app.
