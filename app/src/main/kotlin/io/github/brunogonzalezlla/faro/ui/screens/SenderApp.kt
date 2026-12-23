@@ -14,6 +14,7 @@ private val KNOWN_SENDER_APPS = mapOf(
     "org.mozilla.ios.Firefox" to "Firefox",
     "com.reddit.Reddit" to "Reddit",
     "com.apple.tv" to "Apple TV",
+    "com.aplayer.private" to "APlayer",
 )
 
 /** Display name of the app that sent the video, or null when it is unknown. */
