@@ -81,7 +81,8 @@ import kotlinx.coroutines.delay
 private const val CONTROLS_HIDE_MS = 5_000L
 // the rest of the controls follow soon after Previous and Next have slid away
 private const val CONTROLS_HIDE_AFTER_REVEAL_MS = 2_000L
-private val VideoButtonsHeight = 70.dp
+// just clears the times, which can pass above the buttons
+private val VideoButtonsHeight = 36.dp
 private val PopoverShape = RoundedCornerShape(18.dp)
 private val PopoverFill = Color(0xFF28282E).copy(alpha = 0.88f)
 private val Hairline = Color.White.copy(alpha = 0.12f)
@@ -117,7 +118,12 @@ fun VideoPlayerScreen(viewModel: MainViewModel) {
     var focus by remember { mutableStateOf<PlayerFocus>(PlayerFocus.Bar) }
     var slidAway by remember { mutableStateOf(false) }
     fun showControls() { controlsVisible = true; slidAway = false; interaction++ }
-    val reveal by animateFloatAsState(if (controlsVisible && revealsVideoButtons(focus)) 1f else 0f, tween(280), label = "reveal")
+    // starts late enough to be seen when the controls are only just fading in
+    val reveal by animateFloatAsState(
+        if (controlsVisible && revealsVideoButtons(focus)) 1f else 0f,
+        tween(durationMillis = 420, delayMillis = if (controlsVisible) 160 else 0),
+        label = "reveal",
+    )
 
     val buttons = buildList {
         if (hasList) {
