@@ -761,6 +761,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         _videoTracks.value = TrackState.empty()
         _videoSubtitle.value = ""
         _videoPlaybackActive.value = true
+        // the phone may have connected long before, with the screensaver starting since
+        if (shouldLaunchOnConnect()) _endScreensaver()
         airPlayVideoPlayer.play(location, startPositionSeconds)
         // claim media-button routing for keys that arrive as media-session events
         mediaSession?.isActive = true
@@ -1302,6 +1304,21 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to launch activity", e)
             }
+            _endScreensaver()
+        }
+    }
+
+    /** The screensaver stays on top of an activity started behind it. A TV that is asleep is left alone. */
+    private fun _endScreensaver() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isInteractive) return
+        try {
+            // the only flags that wake the screen from a service; a no-op without a screensaver
+            @Suppress("DEPRECATION")
+            pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "airplay:screensaver")
+                .acquire(SCREENSAVER_WAKE_MS)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to end the screensaver", e)
         }
     }
 
@@ -1328,6 +1345,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     companion object {
+        private const val SCREENSAVER_WAKE_MS = 1_000L
         private const val TAG = "AirPlayService"
         private const val CLIENT_VOL_EPS = 0.033f
         private const val CLIENT_VOL_MAX_STEPS = 32
