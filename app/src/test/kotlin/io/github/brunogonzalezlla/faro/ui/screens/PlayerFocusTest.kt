@@ -113,18 +113,35 @@ class PlayerFocusTest {
     @Test fun vanishedButtonFallsBackToBar() =
         assertEquals(PlayerFocus.Bar to PlayerKeyEffect.Seek(back = true), press(PlayerFocus.Button(AUDIO), PlayerAction.SEEK_BACK, listOf(SUBTITLES)))
 
-    private val list = listOf(PlayerButton.PREVIOUS, PlayerButton.NEXT, SUBTITLES)
+    private val list = listOf(SUBTITLES, AUDIO, PlayerButton.PREVIOUS, PlayerButton.NEXT)
     private val next = PlayerFocus.Button(PlayerButton.NEXT)
     private val previous = PlayerFocus.Button(PlayerButton.PREVIOUS)
 
-    @Test fun nextIsChosenFirst() {
-        assertEquals(next to PlayerKeyEffect.None, press(PlayerFocus.Bar, PlayerAction.UP, list))
+    @Test fun downRevealsNextAndUpHidesIt() {
         assertEquals(next to PlayerKeyEffect.None, press(PlayerFocus.Bar, PlayerAction.DOWN, list))
-        assertEquals(next to PlayerKeyEffect.None, press(PlayerFocus.Center, PlayerAction.DOWN, list))
+        assertEquals(PlayerFocus.Bar to PlayerKeyEffect.None, press(next, PlayerAction.UP, list))
+        assertEquals(next to PlayerKeyEffect.None, press(next, PlayerAction.DOWN, list))
     }
 
-    @Test fun leftOfNextIsPrevious() =
+    @Test fun videoButtonsShowOnlyWhileFocused() {
+        assertTrue(revealsVideoButtons(next))
+        assertTrue(revealsVideoButtons(previous))
+        assertFalse(revealsVideoButtons(PlayerFocus.Bar))
+        assertFalse(revealsVideoButtons(PlayerFocus.Center))
+        assertFalse(revealsVideoButtons(PlayerFocus.Button(AUDIO)))
+    }
+
+    @Test fun trackButtonsAreReachedAsBefore() {
+        assertEquals(PlayerFocus.Button(SUBTITLES) to PlayerKeyEffect.None, press(PlayerFocus.Bar, PlayerAction.UP, list))
+        assertEquals(PlayerFocus.Button(AUDIO) to PlayerKeyEffect.None, press(PlayerFocus.Button(AUDIO), PlayerAction.SEEK_FORWARD, list))
+        assertEquals(PlayerFocus.Center to PlayerKeyEffect.None, press(PlayerFocus.Bar, PlayerAction.UP, list.takeLast(2)))
+    }
+
+    @Test fun leftAndRightMoveBetweenPreviousAndNext() {
         assertEquals(previous to PlayerKeyEffect.None, press(next, PlayerAction.SEEK_BACK, list))
+        assertEquals(previous to PlayerKeyEffect.None, press(previous, PlayerAction.SEEK_BACK, list))
+        assertEquals(next to PlayerKeyEffect.None, press(previous, PlayerAction.SEEK_FORWARD, list))
+    }
 
     @Test fun okSkipsAndKeepsTheButtonSelected() {
         assertEquals(next to PlayerKeyEffect.Skip(next = true), press(next, PlayerAction.TOGGLE_PLAY, list))
